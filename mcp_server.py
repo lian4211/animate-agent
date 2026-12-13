@@ -1,5 +1,5 @@
 """
-mcp_server.py —— an-agent-toolkit MCP 服务
+mcp_server.py —— animate-agent MCP 服务
 暴露 4 个工具：
   build_fla     执行 anbuild 构建脚本，产出 .fla
   analyze_fla   审计 .fla/.xfl 结构（图层/元件/关键帧/补间/AS3）
@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("an-toolkit")
+mcp = FastMCP("animate-agent")
 
 PY = sys.executable
 

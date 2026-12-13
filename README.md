@@ -1,4 +1,6 @@
-# an-toolkit —— Animate FLA 直写构建工具链
+# animate-agent —— 驱动 Adobe Animate 的 Agent 工具链
+
+> 让 AI Agent（或任何脚本）通过 Python 声明式构建 + JSFL 桥，全自动驱动 Animate 完成动画工程构建、编译发布与机器验证。
 
 用 Python **声明式描述** Adobe Animate 工程（图层 / 元件 / 关键帧 / 补间 / 遮罩 / 引导层 / AS3 脚本），
 直接写出 XFL 结构并打包为 Animate 可打开的 `.fla`；再经 JSFL 桥驱动 Animate **编译发布 SWF 并逐帧导出 PNG**；

@@ -1,5 +1,5 @@
 """
-anbuild.py —— an-agent-toolkit 统一构建 API
+anbuild.py —— animate-agent 统一构建 API
 声明式描述 Animate 工程 -> 生成 .fla -> (可选)编译/渲染验证
 
 能力（全部经渲染验证）：
