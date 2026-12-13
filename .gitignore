@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+
+# 运行产物（构建/桥接的临时输出不入库）
+bridge/*.png
+bridge/*.jpg
+bridge/*.json
+bridge/*.log
+bridge/*.txt
+probe/
+DataStore/
+
+# 编译产物
+*.fla
+*.swf
+*.xfl
+
+# 压缩包与系统文件
+*.zip
+Thumbs.db
+Desktop.ini

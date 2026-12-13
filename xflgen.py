@@ -1,0 +1,232 @@
+"""
+xflgen.py v2 —— XFL 几何图元库（工具链核心，样式表模型修正版）
+
+关键认知（逆向确认）：
+- 一个 DOMShape = 一个样式表(fills/strokes) + 多条 Edge，Edge 用 fillStyle1/strokeStyle 引用样式 index
+- 同帧同图层的所有形状必须合并到一个 DOMShape，否则 Animate 合并时样式表 index 冲突导致颜色错乱
+- Edge 语法：!x y=moveTo  |x y=lineTo  [cx cy ax ay=二次贝塞尔（twips, 1px=20）
+- 椭圆 = 8 段二次贝塞尔，控制点 = 相邻锚点切线交点
+"""
+import math
+
+TW = 20
+
+
+def tw(px):
+    return int(round(px * TW))
+
+
+# ---------------------------------------------------------------- 曲线数学
+def _anchor(cx, cy, rx, ry, deg):
+    a = math.radians(deg)
+    return (cx + rx * math.cos(a), cy + ry * math.sin(a))
+
+
+def _ctrl(cx, cy, rx, ry, d1, d2):
+    a1, a2 = math.radians(d1), math.radians(d2)
+    ax, ay = cx + rx * math.cos(a1), cy + ry * math.sin(a1)
+    bx, by = cx + rx * math.cos(a2), cy + ry * math.sin(a2)
+    dax, day = -rx * math.sin(a1), ry * math.cos(a1)
+    dbx, dby = -rx * math.sin(a2), ry * math.cos(a2)
+    det = dax * (-dby) - (-dbx) * day
+    if abs(det) < 1e-9:
+        return ((ax + bx) / 2, (ay + by) / 2)
+    t = ((bx - ax) * (-dby) - (by - ay) * (-dbx)) / det
+    return (ax + t * dax, ay + t * day)
+
+
+def ellipse_edges(cx, cy, rx, ry):
+    start = _anchor(cx, cy, rx, ry, 0)
+    out = [f"!{tw(start[0])} {tw(start[1])}"]
+    for i in range(8):
+        c = _ctrl(cx, cy, rx, ry, i * 45, i * 45 + 45)
+        a = _anchor(cx, cy, rx, ry, i * 45 + 45)
+        out.append(f"[{tw(c[0])} {tw(c[1])} {tw(a[0])} {tw(a[1])}")
+        out.append(f"!{tw(a[0])} {tw(a[1])}")
+    return "".join(out)
+
+
+def rect_edges(x, y, w, h):
+    a, b, c, d = tw(x), tw(y), tw(x + w), tw(y + h)
+    return f"!{a} {b}|{c} {b}|{c} {d}|{a} {d}|{a} {b}"
+
+
+def poly_edges(points):
+    pts = [(tw(x), tw(y)) for x, y in points]
+    out = [f"!{pts[0][0]} {pts[0][1]}"]
+    for p in pts[1:]:
+        out.append(f"|{p[0]} {p[1]}")
+    out.append(f"|{pts[0][0]} {pts[0][1]}")
+    return "".join(out)
+
+
+def band_edges(y_top, y_bottom, x0=-1000, x1=2000):
+    """水平色带（矩形，超出舞台没关系，发布时会裁剪舞台区域）"""
+    return rect_edges(x0, y_top, x1 - x0, y_bottom - y_top)
+
+
+# ---------------------------------------------------------------- Shape 构建
+class ShapeBuilder:
+    """同帧所有形状收集进一个 DOMShape（样式表模型）"""
+
+    def __init__(self):
+        self.fills = []          # [(index, color)]
+        self.strokes = []        # [(index, color, weight)]
+        self.edges = []          # [Edge XML]
+        self._fill_map = {}
+        self._stroke_map = {}
+
+    def fill_index(self, color):
+        if color not in self._fill_map:
+            idx = len(self.fills) + 1
+            self._fill_map[color] = idx
+            self.fills.append((idx, color))
+        return self._fill_map[color]
+
+    def add_fill_style_xml(self, xmlfrag):
+        """登记一个任意 XML 片段（如渐变）作为新 FillStyle，返回 index"""
+        idx = len(self.fills) + 1
+        self.fills.append((idx, xmlfrag))   # xmlfrag 直接作为子节点
+        self._fill_map[xmlfrag] = idx
+        return idx
+
+    def stroke_index(self, color, weight):
+        key = (color, weight)
+        if key not in self._stroke_map:
+            idx = len(self.strokes) + 1
+            self._stroke_map[key] = idx
+            self.strokes.append((idx, color, weight))
+        return self._stroke_map[key]
+
+    def add_fill(self, color, edges):
+        self.edges.append(f'<Edge fillStyle1="{self.fill_index(color)}" edges="{edges}"/>')
+
+    def add_stroke(self, color, weight, edges):
+        self.edges.append(f'<Edge strokeStyle="{self.stroke_index(color, weight)}" edges="{edges}"/>')
+
+    def to_xml(self):
+        fill_parts = []
+        for i, c in self.fills:
+            if isinstance(c, str) and c.startswith("<"):
+                fill_parts.append(f'<FillStyle index="{i}">{c}</FillStyle>')
+            else:
+                fill_parts.append(f'<FillStyle index="{i}"><SolidColor color="{c}"/></FillStyle>')
+        fills = "".join(fill_parts) or '<FillStyle index="1"><SolidColor/></FillStyle>'
+        strokes = "".join(
+            f'<StrokeStyle index="{i}"><SolidStroke scaleMode="normal" weight="{w}">'
+            f'<fill><SolidColor color="{c}"/></fill></SolidStroke></StrokeStyle>'
+            for i, c, w in self.strokes)
+        if not strokes:
+            strokes = ('<StrokeStyle index="1"><SolidStroke scaleMode="normal">'
+                       '<fill><SolidColor/></fill></SolidStroke></StrokeStyle>')
+        return (f'<DOMShape>'
+                f'<fills>{fills}</fills>'
+                f'<strokes>{strokes}</strokes>'
+                f'<edges>{"".join(self.edges)}</edges>'
+                f'</DOMShape>')
+
+
+# ---------------------------------------------------------------- 便捷绘制
+class Draw:
+    """绘图便捷层：面向 agent 的声明式 API"""
+
+    def __init__(self, shape: ShapeBuilder):
+        self.s = shape
+
+    def rect(self, x, y, w, h, color):
+        self.s.add_fill(color, rect_edges(x, y, w, h))
+
+    def ellipse(self, cx, cy, rx, ry, color):
+        self.s.add_fill(color, ellipse_edges(cx, cy, rx, ry))
+
+    def poly(self, points, color):
+        self.s.add_fill(color, poly_edges(points))
+
+    def band(self, y_top, y_bottom, color, x0=-1000, x1=2000):
+        self.s.add_fill(color, band_edges(y_top, y_bottom, x0, x1))
+
+    def line(self, x1, y1, x2, y2, color, weight=1):
+        a, b, c, d = tw(x1), tw(y1), tw(x2), tw(y2)
+        self.s.add_stroke(color, weight, f"!{a} {b}|{c} {d}")
+
+
+# ---------------------------------------------------------------- XML 骨架
+def frame_xml(elements, index=0, keymode=9728):
+    return (f'<DOMFrame index="{index}" keyMode="{keymode}">'
+            f'<elements>{elements}</elements></DOMFrame>')
+
+
+def layer_xml(name, frames_xml, color="#5B00C7", layer_type=None,
+              parent_index=None, extra=""):
+    attrs = f'name="{name}" color="{color}" autoNamed="false"'
+    if layer_type:
+        attrs += f' layerType="{layer_type}"'
+    if parent_index is not None:
+        attrs += f' parentLayerIndex="{parent_index}"'
+    if extra:
+        attrs += " " + extra
+    return (f'<DOMLayer {attrs}>'
+            f'<frames>{frames_xml}</frames></DOMLayer>')
+
+
+def symbol_instance_xml(lib_name, x, y, name=None, sx=1.0, sy=1.0,
+                        alpha=None, symbol_type="movie clip"):
+    tx, ty = tw(x), tw(y)
+    nm = f' name="{name}"' if name else ""
+    st = f' symbolType="{symbol_type}"'
+    color = ""
+    if alpha is not None:
+        color = f'<color><Color alphaMultiplier="{alpha}"/></color>'
+    matrix = f'<matrix><Matrix a="{sx}" d="{sy}" tx="{tx}" ty="{ty}"/></matrix>'
+    return (f'<DOMSymbolInstance libraryItemName="{lib_name}"{nm}{st} '
+            f'centerPoint3DX="{tx}" centerPoint3DY="{ty}">'
+            f'{matrix}{color}</DOMSymbolInstance>')
+
+
+def doc_xml(width, height, fps, bg, layers_xml):
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<DOMDocument xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://ns.adobe.com/xfl/2008/" width="{width}" height="{height}" frameRate="{fps}" backgroundColor="{bg}" currentTimeline="1" xflVersion="2.971" creatorInfo="an-agent-toolkit" platform="Windows" versionInfo="Generated by an-agent-toolkit" majorVersion="20" buildNumber="17400" nextSceneIdentifier="2" playOptionsPlayLoop="false" playOptionsPlayPages="false" playOptionsPlayFrameActions="false" filetypeGUID="DD0DDBBF-5BEF-45B2-9F24-A3048D2A676F">
+     <media/>
+     <symbols/>
+     <timelines>
+          <DOMTimeline name="场景 1">
+               <layers>
+{layers_xml}
+               </layers>
+          </DOMTimeline>
+     </timelines>
+</DOMDocument>
+'''
+
+
+def pack_fla(stage_dir, fla_path, name):
+    """把 stage_dir 打包成 .fla（mimetype 必须第一个且 STORED）"""
+    import zipfile, shutil
+    ps = os.path.join(stage_dir, "PublishSettings.xml")
+    if not os.path.exists(ps):
+        # 模板优先取仓库内置 assets/PublishSettings.xml（标准 Animate 生成的发布配置），
+        # 可用环境变量 AN_TOOLKIT_PS_TEMPLATE 覆盖为自定义模板
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "assets", "PublishSettings.xml")
+        if os.environ.get("AN_TOOLKIT_PS_TEMPLATE"):
+            src = os.environ["AN_TOOLKIT_PS_TEMPLATE"]
+        txt = open(src, "r", encoding="utf-8").read()
+        txt = txt.replace("TEMPLATE.swf", name + ".swf").replace("TEMPLATE.html", name + ".html")
+        open(ps, "w", encoding="utf-8").write(txt)
+    if os.path.exists(fla_path):
+        os.remove(fla_path)
+    z = zipfile.ZipFile(fla_path, "w", zipfile.ZIP_DEFLATED)
+    zi = zipfile.ZipInfo("mimetype"); zi.compress_type = zipfile.ZIP_STORED
+    z.writestr(zi, "application/vnd.adobe.xfl")
+    for root, dirs, files in os.walk(stage_dir):
+        for f in files:
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, stage_dir).replace("\\", "/")
+            if rel == "mimetype":
+                continue
+            z.write(full, rel)
+    z.close()
+    return fla_path
+
+
+import os
