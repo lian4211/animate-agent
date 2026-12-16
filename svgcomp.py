@@ -353,7 +353,7 @@ def _drop_tiny_contours(path, min_area=0.05):
 
 
 def composite_part(part, prec=3, overlap=0.0, stroke_to_fill=True, gap=0.15, viewport=None,
-                   min_contour_area=0.05):
+                   min_contour_area=0.05, disjoint=False):
     """把一个分件的图元列表按画家算法压平，返回 SVG 片段字符串（<path> 序列）。
 
     所有填充与描边都展开为绘制层，每层区域 = 本层路径 − 之后所有不透明层的并集，
@@ -365,6 +365,8 @@ def composite_part(part, prec=3, overlap=0.0, stroke_to_fill=True, gap=0.15, vie
     overlap：差集区域向外扩张的像素数（默认 0）。>0 会让区域互相重叠，Animate 会丢面，
     仅作为实验开关保留。
     viewport：(x, y, w, h) 画布范围；给定后所有层先裁剪到画布内。
+    disjoint：输入图元已经互不重叠（例如 vtracer 的 cutout 模式输出，上千条路径时
+    逐个求覆盖并集是 O(n²) 级开销），跳过覆盖并集/差集，只做内缩与碎轮廓过滤。
     """
     import pathops
     layers = _paint_layers(part, stroke_to_fill=stroke_to_fill)
@@ -375,16 +377,17 @@ def composite_part(part, prec=3, overlap=0.0, stroke_to_fill=True, gap=0.15, vie
     # 后缀不透明覆盖并集：covers[k] = union(layers[j].path for j>k if opaque)
     cover = None
     covers = [None] * n
-    for k in range(n - 1, -1, -1):
-        covers[k] = cover
-        if layers[k]["opaque"] and not layers[k]["as_stroke"]:
-            p = layers[k]["path"]
-            if cover is None:
-                cover = p
-            else:
-                u = pathops.op(cover, p, pathops.PathOp.UNION)
-                if u is not None:
-                    cover = u
+    if not disjoint:
+        for k in range(n - 1, -1, -1):
+            covers[k] = cover
+            if layers[k]["opaque"] and not layers[k]["as_stroke"]:
+                p = layers[k]["path"]
+                if cover is None:
+                    cover = p
+                else:
+                    u = pathops.op(cover, p, pathops.PathOp.UNION)
+                    if u is not None:
+                        cover = u
     out = []
     for k, ly in enumerate(layers):
         if ly["as_stroke"]:
@@ -423,10 +426,10 @@ def composite_part(part, prec=3, overlap=0.0, stroke_to_fill=True, gap=0.15, vie
 
 
 def composite_svg(svg_path, out_path=None, prec=3, parts=None, overlap=0.0,
-                  stroke_to_fill=True, gap=0.15):
+                  stroke_to_fill=True, gap=0.15, disjoint=False):
     """读取 SVG，按分件做布尔合成，返回（并可选写出）合成后的 SVG 文本。
     parts：只合成指定分件名（None=全部）；stroke_to_fill：描边是否展开为填充轮廓；
-    gap：区域间保留的最小间隙（px）。"""
+    gap：区域间保留的最小间隙（px）；disjoint：输入图元已互不重叠（跳过覆盖并集）。"""
     if not _has_pathops():
         txt = open(svg_path, encoding="utf-8").read()
         if out_path:
@@ -454,7 +457,7 @@ def composite_svg(svg_path, out_path=None, prec=3, parts=None, overlap=0.0,
         if want is not None and part.name not in want:
             continue
         body = composite_part(part, prec, overlap=overlap, stroke_to_fill=stroke_to_fill,
-                              gap=gap, viewport=viewport)
+                              gap=gap, viewport=viewport, disjoint=disjoint)
         parts_xml.append('<g id="%s">\n%s\n</g>' % (part.name, body))
     txt = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="%s" width="%s" height="%s">\n%s\n</svg>\n'
            % (vb_txt or ("0 0 %g %g" % (w, h)), ("%g" % w), ("%g" % h), "\n".join(parts_xml)))

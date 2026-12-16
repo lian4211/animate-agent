@@ -67,7 +67,7 @@ class Doc:
 
     def symbol_svg(self, name, svg_path, part=None, origin=None, tol=0.1,
                    scale=1.0, stype="movie clip", warnings=None, merge=True,
-                   jitter=0.0, composite=True):
+                   jitter=0.0, composite=True, disjoint=False):
         """用 SVG 文件（或其一个分件 part）生成元件，支持描边/渐变/透明度/孔洞/变换/分组。
 
         origin：SVG 坐标系中的注册点 (ox, oy)——通常取关节位置，旋转/缩放即绕该点；
@@ -77,6 +77,8 @@ class Doc:
                 （描边用 pathops 展开为填充轮廓）按 z 序压平成互不相交、互不共边、且无重叠的
                 纯填充区域——Animate 的 XFL 导入器遇到轮廓重叠 / 共边 / 同 DOMShape 内混描边时
                 会丢失整块填充，合成后可稳定还原全部颜色（需要 skia-pathops，缺失时自动跳过）。
+        disjoint：True 表示输入图元已互不重叠（如 vtrace 描摹的 cutout 输出，上千条路径时
+                跳过 O(n²) 覆盖并集，只做内缩与碎轮廓过滤），需配合 composite=True。
         merge：True（默认）所有图元写入同一 <DOMShape>（Animate 唯一能正确识别颜色的结构）。
         jitter：单图元亚像素微偏移上限（px，默认 0）。仅在 composite=False 且遇到
                 重合边丢填充时可尝试 0.06~0.1。
@@ -87,7 +89,8 @@ class Doc:
             try:
                 import svgcomp
                 import tempfile
-                txt = svgcomp.composite_svg(svg_path, parts=[part] if part else None)
+                txt = svgcomp.composite_svg(svg_path, parts=[part] if part else None,
+                                            disjoint=disjoint)
                 fd, tmp = tempfile.mkstemp(suffix=".svg", prefix="svgcomp_")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(txt)
