@@ -2,12 +2,15 @@
 // 读取 task.json: {"fla": "...", "wav": "...", "linkage": "MusicBg", "in_first_frame": true}
 // 说明：手写 XFL 的 DOMSoundItem 会被 Animate 静默拒解析，声音必须走本脚本由
 // Animate 原生导入后再保存。ROOT 由 bridge.py 的 write_task 自动改写。
-var ROOT = "file:///D|/an-toolkit/bridge";
+var ROOT = "file:///D:/an-toolkit/bridge";
 var TASK = ROOT + "/task.json";
 var LOG = ROOT + "/sound_import_result.txt";
 var STEP = ROOT + "/sound_import_step.txt";
 function L(s){ FLfile.write(LOG, FLfile.read(LOG) + s + "\n"); }
 function S(s){ FLfile.write(STEP, s); }
+function toUri(p){
+    return "file:///" + p.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "$1|");
+}
 
 fl.showIdleMessage(false);
 try {
@@ -20,10 +23,6 @@ try {
     if (!dom) throw new Error("openDocument failed");
     S("opened");
     L("opened, layers=" + dom.getTimeline().layers.length);
-
-    function toUri(p){
-        return "file:///" + p.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "$1|");
-    }
 
     var lib = dom.library;
     if (!lib.itemExists(task.wav.split("/").pop().split("\\").pop())) {

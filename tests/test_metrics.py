@@ -270,3 +270,28 @@ def test_visreg_check_detects_tampered_baseline(tmp_path, monkeypatch):
     monkeypatch.setattr(visreg, "_render_frames", lambda fla, out: ({"ok": True}, rendered))
     rep = visreg.check(fla, bdir)
     assert rep["baseline_mismatches"] == [1]
+
+
+def test_flicker_scan_detects_isolated_single_frame_flash():
+    pytest.importorskip("PIL")
+    from PIL import Image
+    from metrics import flicker_scan
+    frames = [Image.new("RGB", (64, 36), (40, 40, 40)) for _ in range(20)]
+    frames[9] = Image.new("RGB", (64, 36), (230, 230, 230))       # 第 10 帧孤立闪一下
+    rep = flicker_scan(frames)
+    hits = [s["frame"] for s in rep["spikes"]]
+    assert hits == [10]
+    assert rep["spikes"][0]["ratio"] > 2.0
+
+
+def test_flicker_scan_ignores_smooth_motion():
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+    from metrics import flicker_scan
+    frames = []
+    for i in range(20):
+        im = Image.new("RGB", (64, 36), (0, 0, 0))
+        ImageDraw.Draw(im).rectangle([i * 2, 10, i * 2 + 8, 20], fill=(200, 200, 200))
+        frames.append(im)
+    rep = flicker_scan(frames)
+    assert rep["spikes"] == []

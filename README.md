@@ -36,7 +36,9 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 | `geom.py` | 零依赖仿射矩阵 `Mat`（平移/缩放/旋转/斜切/复合/求逆/分解/`to_xfl`）与缓动曲线（`ease`、`easing_to_acceleration`、`fit_acceleration`） |
 | `rig.py` | 关节树 `Rig`：FK 世界矩阵、关节限位、2-bone 解析 IK、关键姿势 + 缓动插值、镜像、逐帧烘焙（静止段折叠、`step` 降采样）、曝光表跟随关节 |
 | `morph.py` | 闭合轮廓等弧长重采样/绕向统一/起点对齐/逐帧插值 + `bake_morph` 烘焙接口 |
-| `metrics.py` | 语义验证指标：轮廓 IoU / 边界 Chamfer / 关键点像素误差 / 关节角速度与抖动（核心零依赖，PNG 用 Pillow 懒加载） |
+| `metrics.py` | 语义验证指标：轮廓 IoU / 边界 Chamfer / 关键点像素误差 / 关节角速度与抖动 / 逐帧差分闪烁检测 `flicker_scan`（核心零依赖，PNG 用 Pillow 懒加载） |
+| `lint.py` | XFL 静态预检（纯 Python）：文本元素、补间跨度多实例 alpha 一致性、补间起止实例名匹配；`Doc.preflight()` 直接调用 |
+| `vectext.py` | 文本转矢量字形：fontTools 取轮廓 + skia-pathops 布尔并集（可选）→ 写入普通填充边串，消除文本元件首帧闪烁与字体依赖 |
 | `bridge.py` | Python 侧桥驱动：写 task.json → 启动 Animate 跑 `run.jsfl` → 收 result.json；自动适配安装路径 |
 | `bridge/run.jsfl` | 通用编译/渲染桥：打开 FLA → `publish()` → `exportPNG` 逐帧导出 |
 | `bridge/sound_import.jsfl` | 音频导入桥：让 Animate 原生导入 WAV 并设 AS 链接类（手写 DOMSoundItem 会被 Animate 静默拒解析） |
@@ -49,7 +51,7 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 | `smoke_character.py` | 角色端到端验收样例：P0 分件保真 + 旋转缓动；P1 15 关节行走循环 + IK 挥手 + 口型曝光表 + visreg 基线 |
 | `spikes/` + `docs/xfl_notes.md` | XFL 语法最小实验脚本与结论台账（矩阵/缓动/描边/alpha/evenodd） |
 | `scripts/check_md5.py` + `docs/baseline.md5` | 基线源码 MD5 清单与核对脚本 |
-| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/矢量化/姿态驱动），秒级运行，不启动 Animate |
+| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/预检/矢量文本/矢量化/姿态驱动，107 项），秒级运行，不启动 Animate |
 | `xfl_min.py` / `xfl_analyze.py` | 最小可行生成器原型与 XFL 结构分析器（逆向语法的起点） |
 | `smoke_test.py` | 统一 API 冒烟测试：一次覆盖元件/位图/文本/补间/遮罩/引导/AS3 全链路 |
 | `build_*.py` / `gradtest*.py` / `test_*.jsfl` / `gen_*.jsfl` | 开发期实验脚本：渐变/形状语法逆向、位图与补间验证（留作语法参考） |
@@ -57,7 +59,7 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 ## 快速开始
 
 **环境要求**：Windows、Adobe Animate 2020（需自行安装正版授权，本工具不分发也不修改 Animate）、Python 3.8+。
-核心模块零第三方依赖；`smoke_test.py` / `smoke_character.py` / `visreg.py` 需要 Pillow；`mcp_server.py` 需要 `mcp` 包。
+核心模块零第三方依赖；`smoke_test.py` / `smoke_character.py` / `visreg.py` / `metrics.flicker_scan` 需要 Pillow；`vectext.py` 需要 `fonttools`（强烈建议同时装 `skia-pathops`，否则重叠字形会在 even-odd 下缺笔）；`mcp_server.py` 需要 `mcp` 包。
 
 ```bash
 # 1. 指定 Animate 安装路径（默认找 C:\Program Files\Adobe\Adobe Animate 2020\Animate.exe）
@@ -199,6 +201,11 @@ stats = rig.bake(doc, total_frames=72, step=1, easing="smooth")   # 逐帧烘焙
 - **同帧多个裸形状会被导入合并**：Animate 对同一关键帧上的多个裸形状做导入合并，可能丢弃其中的大矩形——场景级形状建议包成元件再用实例放置
 - **动态文本宽度**：AS3 运行时改写 `.text` 的字段必须显式给足宽度，否则按初始文本裁切
 - **音频**：走 `sound_import.jsfl`（见上），不要手写 DOMSoundItem
+- **同跨度多实例补间 alpha 只按首实例轨迹**：同图层同补间跨度内多个实例时，scale/位置各自插值，但 alpha 全按第一个实例的轨迹渲染，到关键帧才各用各的——关键帧处亮度跳变（闪烁）。不同 alpha 轨迹必须拆层，或同跨度内统一 alpha；`lint.py` 会报 `[ALPHA]` / `[TRACK]`
+- **填充绕向**：`fillStyle1` 填充的是边行进方向左侧，反向绕行的多边形整块填充被静默丢弃；`xflgen.poly_edges` 已默认归一为正绕向
+- **单 DOMShape 多填充互吞**：同色重叠（even-odd）、相邻填充共享共线边、小矩形压在同色大矩形内部，都会让整块填充消失；手绘剪影按「异色压叠 2~4px、同色不叠、不共线」写，复杂场景拆独立元件
+- **文本元件首帧闪烁**：`DOMDynamicText` / `DOMStaticText` 会让 SWF 带 `DefineTextEdit`/`DefineFont`，运行时字体栅格化首帧闪一下；改用 `vectext.emit_text` 转矢量字形（且**不要**做同形偏移叠影——even-odd 下会互相抵消，整段字消失）
+- **闪烁自动检测**：`python metrics.py flicker <png_dir>` 找「跳出去又跳回来」的孤立单帧
 
 ## 相关说明
 

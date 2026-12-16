@@ -10,6 +10,7 @@ metrics.py —— 语义验证指标：轮廓 IoU / 关键点误差 / 关节角�
   python metrics.py iou  <frame_a.png> <frame_b.png>     # 两帧 alpha 轮廓 IoU
   python metrics.py kp   <pred.json> <ref.json>          # 关键点误差（{name: [x,y]}）
   python metrics.py rig  <rig_dump.json>                 # 关节角度序列统计（抖动/角速度）
+  python metrics.py flicker <png_dir> [pattern]          # 逐帧差分找孤立单帧闪烁
 """
 import json
 import math
@@ -21,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 __all__ = [
     "mask_from_alpha", "mask_stats", "boundary", "bbox_of_mask", "chamfer",
     "iou_png", "keypoint_errors", "angle_series_stats", "rig_angles",
-    "rig_angular_stats",
+    "rig_angular_stats", "flicker_scan", "flicker_scan_dir",
 ]
 
 
@@ -244,6 +245,64 @@ def rig_angular_stats(rig, frames=None, joints=None):
     return {"joints": per, "overall": overall}
 
 
+# ================================================================ 闪烁检测（逐帧差分）
+def _frame_diff(a, b, size=(240, 135)):
+    """两帧（PIL Image 或路径）缩小后的平均绝对差（0..255）"""
+    from PIL import Image, ImageChops
+    ia = a if hasattr(a, "getdata") else Image.open(a)
+    ib = b if hasattr(b, "getdata") else Image.open(b)
+    ia = ia.convert("RGB").resize(size)
+    ib = ib.convert("RGB").resize(size)
+    d = ImageChops.difference(ia, ib)
+    px = list(d.get_flattened_data()) if hasattr(d, "get_flattened_data") else list(d.getdata())
+    return sum(sum(p) for p in px) / float(len(px) * 3)
+
+
+def flicker_scan(frames, size=(240, 135), k=3.0, min_diff=0.05):
+    """扫描帧序列里的「孤立单帧闪烁」并给出逐帧差分曲线。
+
+    frames：按顺序排列的帧（PIL.Image 或文件路径，帧号 = 下标 + 1）。
+    判据：帧 f 的进入差分 D[f]=diff(f-1,f) 与离开差分 D[f+1]=diff(f,f+1) 都大于邻域中位数
+    的 k 倍，且大于 min_diff，同时跨过该帧的差分 skip=diff(f-1,f+1) 远小于前两者之和
+    （说明画面「跳出去又跳回来」，是闪烁而不是持续运动）。
+
+    返回 {"frames": n, "diffs": [D[2..n]], "spikes": [{"frame","in","out","skip","ratio"}]}
+    """
+    n = len(frames)
+    if n < 4:
+        return {"frames": n, "diffs": [], "spikes": []}
+    D = [0.0] * (n + 1)                       # D[f] = diff(f-1, f)，f 从 2 起
+    for f in range(2, n + 1):
+        D[f] = _frame_diff(frames[f - 2], frames[f - 1], size)
+    spikes = []
+    for f in range(3, n):
+        nb = [D[j] for j in range(max(2, f - 3), min(n + 1, f + 5)) if j not in (f, f + 1)]
+        nb.sort()
+        base = nb[len(nb) // 2] if nb else 0.0
+        d_in, d_out = D[f], D[f + 1]
+        skip = _frame_diff(frames[f - 2], frames[f], size)
+        if d_in > k * (base + 1e-9) and d_out > k * (base + 1e-9) \
+                and d_in > min_diff and d_out > min_diff and skip < 0.5 * (d_in + d_out):
+            spikes.append({"frame": f, "in": round(d_in, 4), "out": round(d_out, 4),
+                           "skip": round(skip, 4),
+                           "ratio": round((d_in + d_out) / (skip + 1e-6), 2)})
+    return {"frames": n, "diffs": [round(D[f], 4) for f in range(2, n + 1)],
+            "spikes": spikes}
+
+
+def flicker_scan_dir(png_dir, pattern="render_out%04d.png", start=1, end=None, **kw):
+    """对目录里按 pattern 编号的帧序列做 flicker_scan"""
+    frames = []
+    i = start
+    while end is None or i <= end:
+        fp = os.path.join(png_dir, pattern % i)
+        if not os.path.exists(fp):
+            break
+        frames.append(fp)
+        i += 1
+    return flicker_scan(frames, **kw)
+
+
 # ================================================================ CLI
 def _main(argv):
     if len(argv) < 2:
@@ -265,8 +324,13 @@ def _main(argv):
                    if isinstance(v, list)}
         else:
             out = {"error": "expect {joint: [angles...]}"}
+    elif cmd == "flicker" and len(argv) >= 3:
+        pat = argv[3] if len(argv) >= 4 else "render_out%04d.png"
+        out = flicker_scan_dir(argv[2], pat)
+        out = {"frames": out["frames"], "spikes": out["spikes"]}
     else:
-        out = {"error": "usage: metrics.py iou a.png b.png | kp pred.json ref.json | rig angles.json"}
+        out = {"error": "usage: metrics.py iou a.png b.png | kp pred.json ref.json | "
+                        "rig angles.json | flicker <png_dir> [pattern]"}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 

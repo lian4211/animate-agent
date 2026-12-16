@@ -51,8 +51,19 @@ def rect_edges(x, y, w, h):
     return f"!{a} {b}|{c} {b}|{c} {d}|{a} {d}|{a} {b}"
 
 
-def poly_edges(points):
-    pts = [(tw(x), tw(y)) for x, y in points]
+def _signed_area(points):
+    n = len(points)
+    return sum(points[i][0] * points[(i + 1) % n][1]
+               - points[(i + 1) % n][0] * points[i][1] for i in range(n))
+
+
+def poly_edges(points, normalize=True):
+    """闭合多边形边串。normalize=True 时把顶点规范为屏幕坐标下鞋带面积 > 0 的绕向：
+    Animate 的 fillStyle1 是「左侧填充」，反向绕行的多边形内部落在右侧，整块填充会被丢弃。"""
+    pts = list(points)
+    if normalize and len(pts) >= 3 and _signed_area(pts) < 0:
+        pts.reverse()
+    pts = [(tw(x), tw(y)) for x, y in pts]
     out = [f"!{pts[0][0]} {pts[0][1]}"]
     for p in pts[1:]:
         out.append(f"|{p[0]} {p[1]}")

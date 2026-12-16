@@ -553,5 +553,12 @@ class Doc:
         swf = swf_path or (self.stage_dir + ".swf")
         return parse(swf)
 
+    def preflight(self):
+        """对刚保存的 XFL 目录做静态预检（lint.py）：
+        文本元素 / 补间跨度多实例 alpha 不一致 / 补间起止实例名不匹配。
+        建议 save() 之后、启动 Animate 之前调用，返回 lint.lint() 的结果字典。"""
+        import lint
+        return lint.lint(self.stage_dir)
+
 
 import re
