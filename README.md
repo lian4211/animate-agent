@@ -42,6 +42,7 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 | `charart.py` | 二次元卡通角色矢量绘制库：Catmull-Rom 平滑曲线 `blob/curve`、变宽丝带 `ribbon`（发束/睫毛/尾巴）、多层大眼 `eye`、`mouth/blush/brow`、荷叶边 `scallop`、蝴蝶结 `bow`、`Art` 画板（part/group 语义分组 + 包围盒）+ 比例/遮挡/平衡/用色自检 `metrics()/check()` |
 | `svgshot.py` | SVG 快速预览：无头 Chrome/Edge 截图 `shot/shot_svg`、多状态拼图 `sheet_html`、参考图并排对比 `compare`（零 Python 依赖，方便“画一笔看一眼”） |
 | `docs/character_style_guide.md` | 二次元 Q 版角色构建指南：比例模板、分层顺序、生动感手法、审美偏差对照表、提示词模板与迭代工作流 |
+| `docs/vtrace_notes.md` | 位图临摹闭环实验台账：vtracer 1.0.0 参数实测表（`color_precision` 4/5 塌陷、`filter_speckle` 路径数闸门等）、指标阈值、状态变体做法、Animate 入库数据与踩坑清单 |
 | `bridge.py` | Python 侧桥驱动：写 task.json → 启动 Animate 跑 `run.jsfl` → 收 result.json；自动适配安装路径 |
 | `bridge/run.jsfl` | 通用编译/渲染桥：打开 FLA → `publish()` → `exportPNG` 逐帧导出 |
 | `bridge/sound_import.jsfl` | 音频导入桥：让 Animate 原生导入 WAV 并设 AS 链接类（手写 DOMSoundItem 会被 Animate 静默拒解析） |
@@ -107,6 +108,7 @@ print(vtrace.evaluate_file("ref.png", "candidate.svg", "eval_out"))
 - **cutout 分层 + `disjoint=True`**：`hierarchical="cutout"` 输出互不重叠的色块，配合 `symbol_svg(..., disjoint=True)` 跳过 O(n²) 覆盖并集，1500+ 条路径合成 <2s、Animate 渲染与浏览器参考逐像素比对 holes≈0.05%。
 - **状态变体**：在参考位图上局部重绘（如擦嘴 → inpaint 肤色 → 画新嘴）后用同一套参数重描，可得到全身一致、仅表情不同的多个分件；比手写参数化角色更贴近参考图质感。
 - **指标驱动决策**：`search()` 记录每个候选的 SSIM / MAE / edge_mae / 路径数 / 字节数，超 `max_paths` 的候选标记 rejected；`error_regions()` 给出误差最大的块，用于定位需要重描的区域（如发梢、鞋边）。
+- 完整实测数据、参数表与踩坑清单见 [`docs/vtrace_notes.md`](docs/vtrace_notes.md)。
 
 ## 快速开始
 
