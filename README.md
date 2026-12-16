@@ -31,15 +31,25 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 
 | 文件 | 职责 |
 |---|---|
-| `anbuild.py` | 核心 DSL：`Doc` / `Draw` 对象——图层、元件（矢量/位图/文本）、关键帧、传统与形状补间、遮罩（一遮多）、引导层、帧脚本、帧标签 |
-| `xflgen.py` | XFL 目录生成与 `.fla` ZIP 打包（mimetype 首 STORED），内置标准发布设置模板 |
+| `anbuild.py` | 核心 DSL：`Doc` / `Draw` 对象——图层、元件（矢量/位图/文本/`symbol_svg` 分件）、关键帧、传统与形状补间（含缓动）、遮罩（一遮多）、引导层、帧脚本、帧标签、`place/move` 旋转矩阵、`expose` 曝光表 |
+| `xflgen.py` | XFL 目录生成与 `.fla` ZIP 打包（mimetype 首 STORED），内置标准发布设置模板；样式支持描边 cap/join 与颜色 alpha |
+| `geom.py` | 零依赖仿射矩阵 `Mat`（平移/缩放/旋转/斜切/复合/求逆/分解/`to_xfl`）与缓动曲线（`ease`、`easing_to_acceleration`、`fit_acceleration`） |
+| `rig.py` | 关节树 `Rig`：FK 世界矩阵、关节限位、2-bone 解析 IK、关键姿势 + 缓动插值、镜像、逐帧烘焙（静止段折叠、`step` 降采样）、曝光表跟随关节 |
+| `morph.py` | 闭合轮廓等弧长重采样/绕向统一/起点对齐/逐帧插值 + `bake_morph` 烘焙接口 |
+| `metrics.py` | 语义验证指标：轮廓 IoU / 边界 Chamfer / 关键点像素误差 / 关节角速度与抖动（核心零依赖，PNG 用 Pillow 懒加载） |
 | `bridge.py` | Python 侧桥驱动：写 task.json → 启动 Animate 跑 `run.jsfl` → 收 result.json；自动适配安装路径 |
 | `bridge/run.jsfl` | 通用编译/渲染桥：打开 FLA → `publish()` → `exportPNG` 逐帧导出 |
 | `bridge/sound_import.jsfl` | 音频导入桥：让 Animate 原生导入 WAV 并设 AS 链接类（手写 DOMSoundItem 会被 Animate 静默拒解析） |
 | `swfparse.py` | SWF 解析审计：标签清单 / 数量 / 帧数，验证元件、补间、文本、脚本、音频是否正确编译 |
-| `visreg.py` | 视觉回归：管理 1440 帧基线 + FLA SHA1，改版后逐帧对比 |
-| `svg2xfl.py` / `svg_doc.py` | SVG path → Animate Edge 转录（贝塞尔细分），矢量造型进库后仍是原生可编辑图形 |
-| `mcp_server.py` | MCP 服务：对外暴露 `build_fla` / `analyze_fla` / `render_frames` / `verify_swf` 四个工具（stdio） |
+| `visreg.py` | 视觉回归：逐帧 PNG 基线 + 每帧 SHA1 manifest + FLA SHA1，改版后逐帧像素对比并附轮廓 IoU |
+| `svg2xfl.py` / `svg_doc.py` | SVG 保真导入：CTM 变换累积、`<g id>` 分组、描边样式、透明度、evenodd 孔洞、渐变、`PathData` 保留原始三次曲线 |
+| `mcp_server.py` | MCP 服务：对外暴露 8 个工具（构建/审计/渲染/校验/视觉回归/轮廓 IoU/关键点误差，stdio） |
+| `scripts/vectorize.py` | P2 可选：立绘位图 → 多分件 SVG（rembg 抠图 / 颜色聚类分件 / 轮廓矢量化），可输出 rig 分件建议 JSON |
+| `scripts/pose_drive.py` | P2 可选：视频（MediaPipe）或关键点 JSON → 关节角重定向 → rig 关键姿势 → 烘焙 FLA |
+| `smoke_character.py` | 角色端到端验收样例：P0 分件保真 + 旋转缓动；P1 15 关节行走循环 + IK 挥手 + 口型曝光表 + visreg 基线 |
+| `spikes/` + `docs/xfl_notes.md` | XFL 语法最小实验脚本与结论台账（矩阵/缓动/描边/alpha/evenodd） |
+| `scripts/check_md5.py` + `docs/baseline.md5` | 基线源码 MD5 清单与核对脚本 |
+| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/矢量化/姿态驱动），秒级运行，不启动 Animate |
 | `xfl_min.py` / `xfl_analyze.py` | 最小可行生成器原型与 XFL 结构分析器（逆向语法的起点） |
 | `smoke_test.py` | 统一 API 冒烟测试：一次覆盖元件/位图/文本/补间/遮罩/引导/AS3 全链路 |
 | `build_*.py` / `gradtest*.py` / `test_*.jsfl` / `gen_*.jsfl` | 开发期实验脚本：渐变/形状语法逆向、位图与补间验证（留作语法参考） |
@@ -47,7 +57,7 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 ## 快速开始
 
 **环境要求**：Windows、Adobe Animate 2020（需自行安装正版授权，本工具不分发也不修改 Animate）、Python 3.8+。
-核心模块零第三方依赖；`smoke_test.py` 需要 Pillow；`mcp_server.py` 需要 `mcp` 包。
+核心模块零第三方依赖；`smoke_test.py` / `smoke_character.py` / `visreg.py` 需要 Pillow；`mcp_server.py` 需要 `mcp` 包。
 
 ```bash
 # 1. 指定 Animate 安装路径（默认找 C:\Program Files\Adobe\Adobe Animate 2020\Animate.exe）
@@ -55,6 +65,12 @@ set ANIMATE_EXE=D:\your\path\Animate.exe
 
 # 2. 跑通全链路冒烟测试（构建 → 发布 → 渲染 → SWF 审计）
 python smoke_test.py
+
+# 3. 角色端到端验收样例（P0 分件保真 + P1 骨架烘焙，含 visreg）
+python smoke_character.py --stage all
+
+# 4. 单元测试（纯 Python，不启动 Animate，秒级）
+python -m pytest tests -q
 ```
 
 最小构建示例：
@@ -97,8 +113,84 @@ pip install mcp
 python mcp_server.py        # stdio 传输，可在 MCP 客户端中注册
 ```
 
-对外暴露 `build_fla`（执行构建脚本）、`analyze_fla`（审计工程结构）、
-`render_frames`（发布渲染）、`verify_swf`（SWF 标签验证）四个工具。
+对外暴露 8 个工具：`build_fla`（执行构建脚本，含 rig 烘焙脚本）、`analyze_fla`（审计工程结构）、
+`render_frames`（发布渲染）、`verify_swf`（SWF 标签验证）、`visreg_baseline` / `visreg_check`
+（视觉回归 + manifest 校验 + 轮廓 IoU）、`metrics_iou`（两组帧的逐帧轮廓 IoU）、
+`metrics_keypoints`（关键点像素误差）。
+
+## 角色动画能力（P0 / P1 / P2）
+
+核心原则：**Python 侧是唯一真相源，XFL 只是编译目标**；动画主路径是逐帧烘焙，不依赖 Animate 补间/骨骼语义。
+所有旧 API 签名保持不变，核心模块（`geom/rig/morph/anbuild/svg*/visreg`）零第三方依赖。
+
+### P0 变换与造型保真
+
+- **SVG 高保真导入**：`doc.symbol_svg(name, svg_path, part="arm", origin=(ox, oy), tol=0.02)`
+  把 SVG 中 `<g id="arm">` 分件转录为元件，`origin` 是关节在 SVG 中的坐标（平移到元件原点 → 旋转天然绕关节）；
+  支持 `transform` 嵌套、描边（`stroke-width/linecap/linejoin/opacity`）、填充透明度、渐变（linear/radial + href 继承）、
+  evenodd 孔洞、`rx` 圆角。
+- **完整 6 值矩阵**：`doc.place(..., rot=, sx=, sy=)`、`doc.place_matrix(layer, lib, mat, ...)`、
+  `doc.move(..., rot=, sx=, sy=)`、`doc.shape_at(...)`；`Mat` 见 `geom.py`。
+- **缓动**：`doc.tween(layer, frame, easing="inout")`，可用名称 `linear/in/out/inout/smooth` 或自定义曲线；
+  写入 XFL 的 `acceleration`（spike 实测：`acceleration = -tweenEasing`，范围 -100..100）。
+- 语法结论与样本见 `docs/xfl_notes.md`（含矩阵、缓动、caps/joins、alpha、evenodd 五条实测）。
+
+### P1 绑定与形变烘焙
+
+```python
+from anbuild import Doc
+from rig import Rig, mirror_pose
+from geom import Mat
+
+doc = Doc(640, 480, 24, "#101820")
+doc.symbol_svg("sym_upper_arm_L", "assets/char_p1.svg", part="upper_arm_L", origin=(236, 190))
+# ... 其余分件同理
+
+rig = Rig()
+rig.joint("pelvis", parent=None, at=(320, 300))
+rig.joint("chest",  parent="pelvis", at=(0, -90))
+rig.joint("shoulder_L", parent="chest", at=(-52, -30))
+rig.joint("elbow_L",    parent="shoulder_L", at=(0, 72))
+rig.joint("wrist_L",    parent="elbow_L", at=(0, 66))
+rig.part("arm_L_up", "sym_upper_arm_L", joint="shoulder_L", layer="arm_L_up", origin=(0, 0))
+# ...
+
+rig.pose({"shoulder_L": 30, "elbow_L": -40})          # FK 角度差
+rig.ik("wrist_R", target=(392, 132), bend=1)          # 2-bone 解析 IK（超距自然伸直）
+rig.key(1, easing="inout")                            # 关键姿势 + 该段缓动
+rig.key(13, angles={"hip_L": 24, "knee_L": 18, "hip_R": -24, "knee_R": 20})
+rig.translate(dx, dy)                                 # 根平移（走路位移/起伏）
+stats = rig.bake(doc, total_frames=72, step=1, easing="smooth")   # 逐帧烘焙，静止段自动折叠
+```
+
+- **曝光表**（口型/眨眼/表情）：`doc.expose(layer, {1: "sym_mouth_idle", 8: "sym_mouth_A", ...}, follow=mat_fn)`
+  （`mapping` 值引用的是**元件名**，可为 `(lib, x, y)` 或 `(lib, x, y, rot)`）；
+  在 rig 中写 `rig.expose("face_mouth", mapping, follow="head")`，烘焙时口型图层逐帧复用头部关节矩阵。
+- **形状插值**：`morph.bake_morph(doc, layer, contour_a, contour_b, 1, 12, color="#E57373")`，
+  或 `ContourMorph(a, b).at(t)` 取任意进度轮廓；拓扑差异过大时改用曝光表切换。
+- 端到端样例：`python smoke_character.py --stage all`（P0 三件套挥手 + P1 15 关节行走循环 + IK 挥手 + 对白口型 + visreg）。
+
+### P2 数据驱动与语义验证（可选）
+
+- **语义指标 `metrics.py`**（核心零依赖）：`iou_png(a, b)` 剪影 IoU、`chamfer` 边界距离、
+  `keypoint_errors(pred, ref)` 关键点误差、`rig_angular_stats(rig)` 角速度/抖动统计；
+  `visreg.save_baseline` 现在写入每帧 SHA1 manifest（`manifest.json` + `baseline.json`），
+  `visreg.check` 报告 `bit_exact_frames` / `manifest_mismatches` / `baseline_mismatches` 与变化帧的 `iou`。
+- **立绘矢量化 `scripts/vectorize.py`**（Pillow 必需，rembg/vtracer/cv2 可选）：
+  ```bash
+  python scripts/vectorize.py portrait.png -o parts.svg --parts colors --k 4 --rembg
+  python scripts/vectorize.py portrait.png -o parts.svg --parts alpha --rig-stub rig_parts.json --check
+  ```
+  输出含 `<g id="part_xxx">` 的分件 SVG（可被 `svg_doc` 直接导入），`--rig-stub` 给出分件建议与关节候选位置（需人工确认）。
+- **视频姿态驱动 `scripts/pose_drive.py`**：
+  ```bash
+  # 关键点 JSON（零额外依赖，命名坐标或 MediaPipe 33 点归一化格式均可）
+  python scripts/pose_drive.py --landmarks kp.json -o driven.fla --fps 24 --smooth 3 --mirror
+  # 视频模式需 opencv-python + mediapipe（MediaPipe 暂不支持 Python 3.13，请用 Python 3.12 venv）
+  python scripts/pose_drive.py --video ref.mp4 -o driven.fla --max-frames 120 --compile
+  ```
+  重定向规则：由关键点骨骼朝向求世界旋转 → 减祖先累积与静止角 → rig 角度差；根平移取两髋中点相对锚点帧位移；
+  支持缩放、镜像、移动平均平滑与帧率重采样。
 
 ## 实战中的坑（都已在工具链内解决）
 

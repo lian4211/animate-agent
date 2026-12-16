@@ -1,10 +1,14 @@
 """
 mcp_server.py —— animate-agent MCP 服务
-暴露 4 个工具：
-  build_fla     执行 anbuild 构建脚本，产出 .fla
-  analyze_fla   审计 .fla/.xfl 结构（图层/元件/关键帧/补间/AS3）
-  render_frames 用 Animate 打开 .fla，编译发布 SWF 并导出帧 PNG
-  verify_swf    解析 SWF 标签，验证元件/补间/AS3 是否编译成功
+暴露 8 个工具：
+  build_fla       执行 anbuild 构建脚本（含 rig 烘焙/角色构建脚本），产出 .fla
+  analyze_fla     审计 .fla/.xfl 结构（图层/元件/关键帧/补间/AS3）
+  render_frames   用 Animate 打开 .fla，编译发布 SWF 并导出帧 PNG
+  verify_swf      解析 SWF 标签，验证元件/补间/AS3 是否编译成功
+  visreg_baseline 建立视觉回归基线（逐帧 PNG + SHA1 manifest）
+  visreg_check    重新渲染并与基线逐帧像素比对 + 轮廓 IoU
+  metrics_iou     两组渲染帧的逐帧轮廓 IoU（语义相似度）
+  metrics_keypoints 关键点平均像素误差（姿态重定向/动作还原评估）
 传输：stdio
 """
 import json
@@ -116,6 +120,59 @@ def visreg_check(fla_path: str, baseline_dir: str = None,
     ddir = os.path.join(os.path.dirname(bdir), "visreg_report")
     out = visreg.check(fla_path, bdir, threshold=threshold, diff_dir=ddir)
     return json.dumps(out, ensure_ascii=False)
+
+
+@mcp.tool()
+def metrics_iou(frames_a: str, frames_b: str = None) -> str:
+    """轮廓 IoU 对比：frames_a / frames_b 为渲染帧目录或 PNG 路径。
+    给一个目录时按帧序与自身首帧比（衡量动作幅度），给两个目录/文件时逐帧配对比较
+    （渲染帧 vs 参考帧）。返回逐帧 IoU、均值/最小/最大与剪影面积。"""
+    import glob
+    import metrics
+
+    def _frames(p):
+        p = os.path.abspath(p)
+        if os.path.isdir(p):
+            return sorted(glob.glob(os.path.join(p, "*.png")))
+        return [p]
+
+    fa = _frames(frames_a)
+    fb = _frames(frames_b) if frames_b else [fa[0]] * len(fa)
+    if not fa or not fb:
+        return json.dumps({"ok": False, "error": "no frames found"})
+    if frames_b and len(fa) != len(fb):
+        return json.dumps({"ok": False, "error": f"frame count mismatch: {len(fa)} vs {len(fb)}"})
+    per = []
+    for i, (a, b) in enumerate(zip(fa, fb), start=1):
+        r = metrics.iou_png(a, b)
+        per.append({"frame": i, "iou": r.get("iou"), "area_a": r.get("area_a"),
+                    "area_b": r.get("area_b")})
+    vals = [p["iou"] for p in per if p["iou"] is not None]
+    return json.dumps({"ok": True, "frames": len(per),
+                       "mean_iou": round(sum(vals) / len(vals), 6) if vals else None,
+                       "min_iou": min(vals) if vals else None,
+                       "max_iou": max(vals) if vals else None,
+                       "per_frame": per}, ensure_ascii=False)
+
+
+@mcp.tool()
+def metrics_keypoints(pred_json: str, ref_json: str) -> str:
+    """关键点误差：两个 JSON 文件，格式 {name: [x, y]}（或点列表），
+    按共同键计算平均/中位/最大/RMSE 像素误差与逐点误差。"""
+    import metrics
+    pa = os.path.abspath(pred_json)
+    pb = os.path.abspath(ref_json)
+    for p in (pa, pb):
+        if not os.path.isfile(p):
+            return json.dumps({"ok": False, "error": f"not found: {p}"})
+    try:
+        pred = json.load(open(pa, encoding="utf-8"))
+        ref = json.load(open(pb, encoding="utf-8"))
+        out = metrics.keypoint_errors(pred, ref)
+    except Exception as e:
+        return json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"},
+                          ensure_ascii=False)
+    return json.dumps({"ok": True, **out}, ensure_ascii=False)
 
 
 if __name__ == "__main__":

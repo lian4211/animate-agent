@@ -49,7 +49,7 @@ def _sha1(path):
 
 
 def save_baseline(fla, baseline_dir):
-    """渲染当前工程并把帧序列存为基线"""
+    """渲染当前工程并把帧序列存为基线（含每帧 SHA1 的 manifest 清单）"""
     fla = os.path.abspath(fla)
     tmp = baseline_dir + "_render_tmp"
     if os.path.isdir(tmp):
@@ -63,8 +63,17 @@ def save_baseline(fla, baseline_dir):
     for f in frames:
         shutil.move(f, os.path.join(baseline_dir, os.path.basename(f)))
     shutil.rmtree(tmp, ignore_errors=True)
-    meta = {"fla": fla, "fla_sha1": _sha1(fla), "frames": len(frames)}
-    json.dump(meta, open(os.path.join(baseline_dir, "baseline.json"), "w"),
+    saved = sorted(glob.glob(os.path.join(baseline_dir, "frame????.png")))
+    entries = []
+    for i, f in enumerate(saved, start=1):
+        entries.append({"frame": i, "file": os.path.basename(f),
+                        "sha1": _sha1(f), "bytes": os.path.getsize(f)})
+    manifest = {"version": 1, "frame_count": len(entries), "files": entries}
+    with open(os.path.join(baseline_dir, "manifest.json"), "w", encoding="utf-8") as fp:
+        json.dump(manifest, fp, ensure_ascii=False, indent=2)
+    meta = {"fla": fla, "fla_sha1": _sha1(fla), "frames": len(frames),
+            "manifest": manifest}
+    json.dump(meta, open(os.path.join(baseline_dir, "baseline.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
     return {"ok": True, "baseline_dir": baseline_dir, "meta": meta}
 
@@ -85,14 +94,26 @@ def check(fla, baseline_dir, threshold=0.0005, tol=8, diff_dir=None, max_diff_im
         return {"ok": False, "error": f"render failed: {r}", "frames": len(frames)}
 
     base_frames = sorted(glob.glob(os.path.join(baseline_dir, "frame????.png")))
+    manifest = meta.get("manifest") or {}
+    man_files = manifest.get("files") or []
     report = {"ok": True, "fla": fla, "fla_sha1": _sha1(fla),
               "baseline_fla_sha1": meta.get("fla_sha1"),
               "fla_changed": _sha1(fla) != meta.get("fla_sha1"),
               "baseline_frames": len(base_frames),
               "rendered_frames": len(frames),
               "threshold": threshold, "tol": tol,
+              "manifest_checked": bool(man_files),
+              "bit_exact_frames": 0,
+              "manifest_mismatches": [],
+              "baseline_mismatches": [],
               "changed_frames": [], "max_ratio_frame": None, "verdict": None,
+              "iou_min": None, "iou_mean": None, "iou_worst_frame": None,
               "diff_dir": None}
+    # 基线自检：manifest 中每帧文件存在且 SHA1 一致（防止基线被意外改动）
+    for e in man_files:
+        p = os.path.join(baseline_dir, e["file"])
+        if not os.path.isfile(p) or _sha1(p) != e.get("sha1"):
+            report["baseline_mismatches"].append(e.get("frame"))
     if len(base_frames) != len(frames):
         report["verdict"] = "STRUCTURE_CHANGED"
         report["note"] = f"帧数不一致：基线 {len(base_frames)} vs 渲染 {len(frames)}"
@@ -100,7 +121,15 @@ def check(fla, baseline_dir, threshold=0.0005, tol=8, diff_dir=None, max_diff_im
         return report
 
     worst = []
+    ious = []
     for i, (b, c) in enumerate(zip(base_frames, frames), start=1):
+        # manifest 逐帧 SHA1 校验：位级完全一致则直接跳过像素 diff
+        man_sha = man_files[i - 1].get("sha1") if i - 1 < len(man_files) else None
+        if man_sha is not None and _sha1(c) == man_sha:
+            report["bit_exact_frames"] += 1
+            continue
+        if man_sha is not None:
+            report["manifest_mismatches"].append(i)
         a_img = Image.open(b).convert("RGB")
         c_img = Image.open(c).convert("RGB")
         d = ImageChops.difference(a_img, c_img).convert("L")
@@ -110,7 +139,17 @@ def check(fla, baseline_dir, threshold=0.0005, tol=8, diff_dir=None, max_diff_im
         hist = d.histogram()
         changed = sum(hist[tol + 1:])
         ratio = changed / (a_img.width * a_img.height)
-        worst.append({"frame": i, "ratio": round(ratio, 6), "max_delta": hi})
+        entry = {"frame": i, "ratio": round(ratio, 6), "max_delta": hi}
+        # 语义指标：剪影 IoU（alpha 轮廓重合度），像素有差时形状是否仍一致
+        try:
+            import metrics
+            m = metrics.iou_png(b, c)
+            if m.get("ok"):
+                entry["iou"] = m["iou"]
+                ious.append((i, m["iou"]))
+        except Exception:
+            pass
+        worst.append(entry)
         if ratio > threshold and diff_dir:
             os.makedirs(diff_dir, exist_ok=True)
             mask = d.point(lambda v: 255 if v > tol else 0)
@@ -119,6 +158,10 @@ def check(fla, baseline_dir, threshold=0.0005, tol=8, diff_dir=None, max_diff_im
                 os.path.join(diff_dir, f"diff_{i:04d}.png"))
     worst.sort(key=lambda x: -x["ratio"])
     report["changed_frames"] = worst
+    if ious:
+        report["iou_min"] = round(min(v for _, v in ious), 6)
+        report["iou_mean"] = round(sum(v for _, v in ious) / len(ious), 6)
+        report["iou_worst_frame"] = min(ious, key=lambda t: t[1])[0]
     if worst:
         report["max_ratio_frame"] = worst[0]
         report["verdict"] = "FAIL"
