@@ -39,6 +39,9 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 | `metrics.py` | 语义验证指标：轮廓 IoU / 边界 Chamfer / 关键点像素误差 / 关节角速度与抖动 / 逐帧差分闪烁检测 `flicker_scan`（核心零依赖，PNG 用 Pillow 懒加载） |
 | `lint.py` | XFL 静态预检（纯 Python）：文本元素、补间跨度多实例 alpha 一致性、补间起止实例名匹配；`Doc.preflight()` 直接调用 |
 | `vectext.py` | 文本转矢量字形：fontTools 取轮廓 + skia-pathops 布尔并集（可选）→ 写入普通填充边串，消除文本元件首帧闪烁与字体依赖 |
+| `charart.py` | 二次元卡通角色矢量绘制库：Catmull-Rom 平滑曲线 `blob/curve`、变宽丝带 `ribbon`（发束/睫毛/尾巴）、多层大眼 `eye`、`mouth/blush/brow`、荷叶边 `scallop`、蝴蝶结 `bow`、`Art` 画板（part/group 语义分组 + 包围盒）+ 比例/遮挡/平衡/用色自检 `metrics()/check()` |
+| `svgshot.py` | SVG 快速预览：无头 Chrome/Edge 截图 `shot/shot_svg`、多状态拼图 `sheet_html`、参考图并排对比 `compare`（零 Python 依赖，方便“画一笔看一眼”） |
+| `docs/character_style_guide.md` | 二次元 Q 版角色构建指南：比例模板、分层顺序、生动感手法、审美偏差对照表、提示词模板与迭代工作流 |
 | `bridge.py` | Python 侧桥驱动：写 task.json → 启动 Animate 跑 `run.jsfl` → 收 result.json；自动适配安装路径 |
 | `bridge/run.jsfl` | 通用编译/渲染桥：打开 FLA → `publish()` → `exportPNG` 逐帧导出 |
 | `bridge/sound_import.jsfl` | 音频导入桥：让 Animate 原生导入 WAV 并设 AS 链接类（手写 DOMSoundItem 会被 Animate 静默拒解析） |
@@ -51,10 +54,31 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 | `smoke_character.py` | 角色端到端验收样例：P0 分件保真 + 旋转缓动；P1 15 关节行走循环 + IK 挥手 + 口型曝光表 + visreg 基线 |
 | `spikes/` + `docs/xfl_notes.md` | XFL 语法最小实验脚本与结论台账（矩阵/缓动/描边/alpha/evenodd） |
 | `scripts/check_md5.py` + `docs/baseline.md5` | 基线源码 MD5 清单与核对脚本 |
-| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/预检/矢量文本/矢量化/姿态驱动，107 项），秒级运行，不启动 Animate |
+| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/预检/矢量文本/矢量化/姿态驱动/角色绘制库，113 项），秒级运行，不启动 Animate |
 | `xfl_min.py` / `xfl_analyze.py` | 最小可行生成器原型与 XFL 结构分析器（逆向语法的起点） |
 | `smoke_test.py` | 统一 API 冒烟测试：一次覆盖元件/位图/文本/补间/遮罩/引导/AS3 全链路 |
 | `build_*.py` / `gradtest*.py` / `test_*.jsfl` / `gen_*.jsfl` | 开发期实验脚本：渐变/形状语法逆向、位图与补间验证（留作语法参考） |
+
+## 角色绘制工具（charart + svgshot）
+
+面向二次元 / 卡通角色的手写 SVG 矢量工作流，详见 [`docs/character_style_guide.md`](docs/character_style_guide.md)：
+
+```python
+import charart, svgshot
+art = charart.Art(360, 470, mirror_axis=180)
+art.part("girl_idle")
+with art.group("head"):
+    art.blob([(92,152),(96,100),(130,70),(180,70),(230,70),(264,100),(268,152),
+              (264,194),(240,224),(180,234),(120,224),(96,194)], "#FFE8DA", "#1A2360", 2.6)
+with art.group("eye_l"):
+    art.eye(146, 172, 40, 45, side=-1)          # 多层虹膜 + 眼神光 + 外挑睫毛
+with art.group("hair_bang"):
+    art.ribbon([(120,70),(140,110),(156,146)], [26, 20, 0], "#3A5FE4", "#1A2360")  # 变宽发束
+art.write("girl.svg")
+print(art.metrics()["head_ratio"], art.check())   # 比例 / 遮挡 / 平衡 / 用色自检
+svgshot.shot("girl.svg", "girl.png", scale=2)      # 2x 预览
+svgshot.compare("reference.png", "girl.png", "cmp.png")  # 与参考图并排对比
+```
 
 ## 快速开始
 
