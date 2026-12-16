@@ -66,15 +66,40 @@ class Doc:
         return name
 
     def symbol_svg(self, name, svg_path, part=None, origin=None, tol=0.1,
-                   scale=1.0, stype="movie clip", warnings=None):
+                   scale=1.0, stype="movie clip", warnings=None, merge=True,
+                   jitter=0.0, composite=True):
         """用 SVG 文件（或其一个分件 part）生成元件，支持描边/渐变/透明度/孔洞/变换/分组。
 
         origin：SVG 坐标系中的注册点 (ox, oy)——通常取关节位置，旋转/缩放即绕该点；
                 默认取内容 bbox 中心。part 指定顶层 <g id/data-layer> 分件名。
         tol：曲线细分容差（px，角色精修建议 0.02）。
+        composite：True（默认）导入前用 svgcomp 做画家算法布尔合成：把每个图元的填充与描边
+                （描边用 pathops 展开为填充轮廓）按 z 序压平成互不相交、互不共边、且无重叠的
+                纯填充区域——Animate 的 XFL 导入器遇到轮廓重叠 / 共边 / 同 DOMShape 内混描边时
+                会丢失整块填充，合成后可稳定还原全部颜色（需要 skia-pathops，缺失时自动跳过）。
+        merge：True（默认）所有图元写入同一 <DOMShape>（Animate 唯一能正确识别颜色的结构）。
+        jitter：单图元亚像素微偏移上限（px，默认 0）。仅在 composite=False 且遇到
+                重合边丢填充时可尝试 0.06~0.1。
         """
         from svg_doc import load_svg, emit_item
-        svg = load_svg(svg_path, keep_1to1=True)
+        src_path = svg_path
+        if composite:
+            try:
+                import svgcomp
+                import tempfile
+                txt = svgcomp.composite_svg(svg_path, parts=[part] if part else None)
+                fd, tmp = tempfile.mkstemp(suffix=".svg", prefix="svgcomp_")
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                src_path = tmp
+            except Exception:
+                src_path = svg_path
+        svg = load_svg(src_path, keep_1to1=True)
+        if src_path != svg_path:
+            try:
+                os.remove(src_path)
+            except OSError:
+                pass
         if part is not None:
             items = list(svg.part(part).items)
         else:
@@ -91,11 +116,26 @@ class Doc:
             origin = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
         ox, oy = origin
         M = Mat.translate(-ox, -oy) @ Mat.scale(scale)
-        sb = ShapeBuilder()
         wlist = warnings if warnings is not None else []
-        for it in items:
-            emit_item(sb, it.transformed(M, abs(scale)), svg.grads, tol=tol, warnings=wlist)
-        inner = sb.to_xml()
+        if not merge:
+            chunks = []
+            for it in items:
+                sb = ShapeBuilder()
+                emit_item(sb, it.transformed(M, abs(scale)), svg.grads, tol=tol, warnings=wlist)
+                if sb.edges:
+                    chunks.append(sb.to_xml())
+            inner = "".join(chunks)
+        else:
+            sb = ShapeBuilder()
+            for k, it in enumerate(items):
+                it2 = it.transformed(M, abs(scale))
+                if jitter and k:
+                    # 确定性亚像素抖动：避免相邻/重叠图元共享完全相同的边
+                    jx = (((k * 37) % 7) - 3) * (jitter / 3.0)
+                    jy = (((k * 53) % 5) - 2) * (jitter / 2.0)
+                    it2 = it2.transformed(Mat.translate(jx, jy), 1.0)
+                emit_item(sb, it2, svg.grads, tol=tol, warnings=wlist)
+            inner = sb.to_xml()
         self.symbols[name] = (
             f'<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<DOMSymbolItem xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '

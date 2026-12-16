@@ -48,13 +48,14 @@ swfparse.py（SWF 标签审计）                          render_out0001-1440.p
 | `swfparse.py` | SWF 解析审计：标签清单 / 数量 / 帧数，验证元件、补间、文本、脚本、音频是否正确编译 |
 | `visreg.py` | 视觉回归：逐帧 PNG 基线 + 每帧 SHA1 manifest + FLA SHA1，改版后逐帧像素对比并附轮廓 IoU |
 | `svg2xfl.py` / `svg_doc.py` | SVG 保真导入：CTM 变换累积、`<g id>` 分组、描边样式、透明度、evenodd 孔洞、渐变、`PathData` 保留原始三次曲线 |
+| `svgcomp.py` | SVG 场景布尔合成（画家算法压平）：把每个分件的填充与描边（pathops 展开为填充轮廓）按 z 序压平成互不相交、互不共边、无重叠的纯填充区域；支持画布裁剪、半透明层与底色预混合、碎轮廓过滤。`anbuild.symbol_svg(composite=True)` 默认调用，解决 Animate XFL 导入器丢填充问题（依赖 skia-pathops，缺失时自动跳过） |
 | `mcp_server.py` | MCP 服务：对外暴露 8 个工具（构建/审计/渲染/校验/视觉回归/轮廓 IoU/关键点误差，stdio） |
 | `scripts/vectorize.py` | P2 可选：立绘位图 → 多分件 SVG（rembg 抠图 / 颜色聚类分件 / 轮廓矢量化），可输出 rig 分件建议 JSON |
 | `scripts/pose_drive.py` | P2 可选：视频（MediaPipe）或关键点 JSON → 关节角重定向 → rig 关键姿势 → 烘焙 FLA |
 | `smoke_character.py` | 角色端到端验收样例：P0 分件保真 + 旋转缓动；P1 15 关节行走循环 + IK 挥手 + 口型曝光表 + visreg 基线 |
 | `spikes/` + `docs/xfl_notes.md` | XFL 语法最小实验脚本与结论台账（矩阵/缓动/描边/alpha/evenodd） |
 | `scripts/check_md5.py` + `docs/baseline.md5` | 基线源码 MD5 清单与核对脚本 |
-| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/预检/矢量文本/矢量化/姿态驱动/角色绘制库，113 项），秒级运行，不启动 Animate |
+| `tests/` | 纯 Python 单测（矩阵/SVG/构建/骨架/形变/指标/预检/矢量文本/矢量化/姿态驱动/角色绘制库/布尔合成，125 项），秒级运行，不启动 Animate |
 | `xfl_min.py` / `xfl_analyze.py` | 最小可行生成器原型与 XFL 结构分析器（逆向语法的起点） |
 | `smoke_test.py` | 统一 API 冒烟测试：一次覆盖元件/位图/文本/补间/遮罩/引导/AS3 全链路 |
 | `build_*.py` / `gradtest*.py` / `test_*.jsfl` / `gen_*.jsfl` | 开发期实验脚本：渐变/形状语法逆向、位图与补间验证（留作语法参考） |
@@ -228,6 +229,16 @@ stats = rig.bake(doc, total_frames=72, step=1, easing="smooth")   # 逐帧烘焙
 - **同跨度多实例补间 alpha 只按首实例轨迹**：同图层同补间跨度内多个实例时，scale/位置各自插值，但 alpha 全按第一个实例的轨迹渲染，到关键帧才各用各的——关键帧处亮度跳变（闪烁）。不同 alpha 轨迹必须拆层，或同跨度内统一 alpha；`lint.py` 会报 `[ALPHA]` / `[TRACK]`
 - **填充绕向**：`fillStyle1` 填充的是边行进方向左侧，反向绕行的多边形整块填充被静默丢弃；`xflgen.poly_edges` 已默认归一为正绕向
 - **单 DOMShape 多填充互吞**：同色重叠（even-odd）、相邻填充共享共线边、小矩形压在同色大矩形内部，都会让整块填充消失；手绘剪影按「异色压叠 2~4px、同色不叠、不共线」写，复杂场景拆独立元件
+- **SVG 场景导入丢填充的完整根因链**（`svgcomp.py` 已全部处理，`symbol_svg` 默认 `composite=True`）：
+  1. 同 DOMShape 内轮廓**重叠 / 共线 / 包含** → 面重建失败整块丢色；用画家算法差集压平
+  2. 同 DOMShape 内混有**描边**边 → 描边轮廓被当切分边界，被切开的填充整块丢色；描边用 pathops 展开成填充轮廓
+  3. 相邻区域**共边（零间隙贴合）** → 丢面；每区域向内缩 `gap≈0.15px`（实测 0.12/0.14/0.25 会失败，0.15~0.22 稳定，默认 0.15）
+  4. **半透明层（alpha<1）不参与遮挡** → 下层保留在它下面形成重叠而丢面；与正下方不透明底色按 alpha 预混合成不透明色，并先把所有层**裁剪到 viewBox**（否则一半在画布外的半透明形状覆盖率不足、漏混合）
+  5. `pathops.Path.stroke()` 圆角/圆帽产生 **CONIC** 段，布尔运算抛 `UnsupportedVerbError`；布尔前先 `convertConicsToQuads(0.1)`
+  6. 取整后零长度线段 / 取整重合的闭合边使轮廓不闭合 → 丢面；`to_edge` 跳过零长度线、闭合边强制输出
+  7. 布尔内缩会留下 0.8×0.8px 的退化碎轮廓（面积约 0.02px²）→ 混在路径里会让 Animate 面重建崩掉；过滤 `|area| < 0.05` 的轮廓
+  8. **不要用 `pathops.Path.draw(pen)` 序列化**：draw 对以 CUBIC 开头的轮廓不回调 `moveTo`，后续轮廓被拼进上一个轮廓（实测 68 个轮廓只写出 37 个 `M`，孔洞丢失、区域重叠）；`_path_to_d` 直接按 `verbs/points` 输出
+  - 校验方式：`out/_t/check_parts.py` 把全部 39 个分件合成 → 浏览器参考 vs Animate 渲染逐像素比对，最终 holes 均 ≤0.5%（仅边缘抗锯齿，2 个极小图标 2~6px 误差），整库 100% 保真
 - **文本元件首帧闪烁**：`DOMDynamicText` / `DOMStaticText` 会让 SWF 带 `DefineTextEdit`/`DefineFont`，运行时字体栅格化首帧闪一下；改用 `vectext.emit_text` 转矢量字形（且**不要**做同形偏移叠影——even-odd 下会互相抵消，整段字消失）
 - **闪烁自动检测**：`python metrics.py flicker <png_dir>` 找「跳出去又跳回来」的孤立单帧
 

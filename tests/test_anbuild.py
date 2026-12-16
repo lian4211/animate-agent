@@ -116,12 +116,20 @@ def test_symbol_svg_with_origin_and_parts():
     d.symbol_svg("sym_arm", svg, part="arm", origin=(90, 40))
     assert "sym_arm" in d.symbols
     xml = d.symbols["sym_arm"]
+    # composite 默认开启：纯填充轮廓，描边展开为填充，区域向内缩 gap=0.15px（3 twips）
+    assert 'fillStyle1="1"' in xml
+    assert 'strokeStyle=' not in xml
+    import re
+    pts = [(int(a), int(b)) for a, b in re.findall(r"[!|](-?\d+) (-?\d+)", xml)]
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
     # rect (80,40,20,60) 平移 (-90,-40) => (-10,0)-(10,60) => twips -200,0 .. 200,1200
-    assert "!-200 0" in xml
-    assert "|200 0" in xml
-    assert "|200 1200" in xml
-    # head 元件带描边
-    d.symbol_svg("sym_head", svg, part="head", origin=(100, 30))
+    assert min(xs) == pytest.approx(-200, abs=6)
+    assert max(xs) == pytest.approx(200, abs=6)
+    assert min(ys) == pytest.approx(0, abs=6)
+    assert max(ys) == pytest.approx(1200, abs=6)
+    # 关闭 composite：保留原始填充 + 描边两条样式
+    d.symbol_svg("sym_head", svg, part="head", origin=(100, 30), composite=False)
     assert 'strokeStyle="1"' in d.symbols["sym_head"]
 
 

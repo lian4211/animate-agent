@@ -454,6 +454,37 @@ def load_svg(svg_path, stage_w=None, stage_h=None, tol=0.1, keep_1to1=False):
 
 
 # ================================================================ 发射到 ShapeBuilder
+def fill_subpaths(subpaths, evenodd=False):
+    """按 XFL 填充约定规范子路径绕向（fillStyle1 填充有向边左侧，反向绕行的填充会被 Animate 丢弃）。
+
+    - 单子路径 / nonzero 独立填充：每个子路径统一为正向（鞋带面积 > 0）；
+    - evenodd 多子路径：按包含关系确定嵌套深度，偶数层正向（外轮廓）、奇数层反向（孔洞）。
+    返回的新子路径一律 closed=True（SVG 填充隐式闭合，XFL 需显式闭合才成面）。
+    """
+    if not evenodd or len(subpaths) <= 1:
+        out = []
+        for sp in subpaths:
+            c = sp.copy()
+            c.closed = True
+            out.append(c.oriented(True))
+        return out
+    items = []
+    for sp in subpaths:
+        c = sp.copy()
+        c.closed = True
+        items.append((abs(c.signed_area()), c))
+    items.sort(key=lambda t: -t[0])
+    out = []
+    for i, (_, sp) in enumerate(items):
+        pt = sp.start
+        depth = 0
+        for j in range(i):
+            if items[j][1].contains(pt):
+                depth += 1
+        out.append(sp.oriented(depth % 2 == 0))
+    return out
+
+
 def emit_item(shape, item, grads, tol=0.1, warnings=None):
     """把一个 Item 写进 ShapeBuilder（填充/描边样式 + Edge）"""
     st = item.style
@@ -467,6 +498,7 @@ def emit_item(shape, item, grads, tol=0.1, warnings=None):
     fill_op = _clamp01(_num_style(st, "fill-opacity", 1.0)) * op
     stroke_op = _clamp01(_num_style(st, "stroke-opacity", 1.0)) * op
     rule = (st.get("fill-rule") or "nonzero").strip().lower()
+    evenodd = (rule == "evenodd")
 
     # ---------------- 填充
     if fill and fill != "none":
@@ -474,14 +506,14 @@ def emit_item(shape, item, grads, tol=0.1, warnings=None):
         if mg and mg.group(1) in grads:
             g = grads[mg.group(1)]
             frag = grad_xml(g, bbox, item.ctm)
-            if rule == "evenodd" or len(pd.subpaths) == 1:
+            if evenodd or len(pd.subpaths) == 1:
                 idx = shape.add_fill_style_xml(frag)
-                for sp in pd.subpaths:
+                for sp in fill_subpaths(pd.subpaths, evenodd):
                     shape.edges.append(
                         f'<Edge fillStyle1="{idx}" fillStyle0="0" edges="{sp.to_edge(tol=tol)}"/>')
             else:
                 # nonzero：每个子路径独立 fillStyle，避免同色重叠被 even-odd 打洞
-                for sp in pd.subpaths:
+                for sp in fill_subpaths(pd.subpaths, False):
                     idx = shape.add_fill_style_xml(frag, unique=True)
                     shape.edges.append(
                         f'<Edge fillStyle1="{idx}" fillStyle0="0" edges="{sp.to_edge(tol=tol)}"/>')
@@ -489,13 +521,13 @@ def emit_item(shape, item, grads, tol=0.1, warnings=None):
             color, ca = parse_color(fill)
             if color:
                 alpha = fill_op * ca
-                if rule == "evenodd" or len(pd.subpaths) == 1:
+                if evenodd or len(pd.subpaths) == 1:
                     idx = shape.fill_index(color, alpha if alpha < 0.999 else None)
-                    for sp in pd.subpaths:
+                    for sp in fill_subpaths(pd.subpaths, evenodd):
                         shape.edges.append(
                             f'<Edge fillStyle1="{idx}" fillStyle0="0" edges="{sp.to_edge(tol=tol)}"/>')
                 else:
-                    for sp in pd.subpaths:
+                    for sp in fill_subpaths(pd.subpaths, False):
                         idx = shape.fill_index(color, alpha if alpha < 0.999 else None, unique=True)
                         shape.edges.append(
                             f'<Edge fillStyle1="{idx}" fillStyle0="0" edges="{sp.to_edge(tol=tol)}"/>')

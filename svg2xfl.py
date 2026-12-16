@@ -433,6 +433,42 @@ class SubPath:
                                 seg[1][0], seg[1][1]))
         return sp
 
+    def signed_area(self, steps=8):
+        """屏幕坐标（y 向下）下的鞋带面积：正向（>0）表示顺时针绕行。
+        XFL 的 fillStyle1 填充有向边左侧，只有正向子路径的填充才会被 Animate 保留。"""
+        pts = self.flatten(steps)
+        if len(pts) < 3:
+            return 0.0
+        s = 0.0
+        n = len(pts)
+        for i in range(n):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % n]
+            s += x1 * y2 - x2 * y1
+        return s * 0.5
+
+    def oriented(self, positive=True):
+        """返回绕向规范后的子路径：positive=True 保证鞋带面积>0（顺时针，可被 fillStyle1 填充）。"""
+        a = self.signed_area()
+        if abs(a) > 1e-9 and ((a > 0) != bool(positive)):
+            return self.reversed()
+        return self.copy()
+
+    def contains(self, pt, steps=8):
+        """点是否在子路径内部（射线法，基于展平折线）。"""
+        pts = self.flatten(steps)
+        x, y = pt
+        inside = False
+        n = len(pts)
+        j = n - 1
+        for i in range(n):
+            xi, yi = pts[i]
+            xj, yj = pts[j]
+            if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi:
+                inside = not inside
+            j = i
+        return inside
+
     def to_edge(self, scale=1.0, ox=0.0, oy=0.0, tol=0.1, mat=None):
         """输出 XFL Edge 字符串（twips）。mat 在 viewBox 映射之前应用。"""
         total = Mat.translate(ox, oy) @ Mat.scale(scale)
@@ -451,11 +487,31 @@ class SubPath:
         x0, y0 = T(self.start)
         parts.append(f"!{x0} {y0}")
         cur = self.start
+        last = (x0, y0)          # 最近一次输出的锚点（twips）
+
+        def emit_line(tx, ty, force=False):
+            nonlocal last
+            # 零长度线段（取整后与当前锚点重合）直接跳过；闭合边必须 force 输出，
+            # 否则差 1 twip 的闭合边被跳过会让轮廓不闭合，Animate 会整块丢填充
+            if not force and (tx, ty) == last:
+                return
+            parts.append(f"|{tx} {ty}")
+            last = (tx, ty)
+
+        def emit_quad(qx, qy, ex, ey):
+            nonlocal last
+            # 退化二次曲线（控制点与端点都缩在锚点上）跳过
+            if (ex, ey) == last and (qx, qy) == last:
+                return
+            parts.append(f"[{qx} {qy} {ex} {ey}")
+            parts.append(f"!{ex} {ey}")
+            last = (ex, ey)
+
         for s in self.segs:
             if s[0] == "L":
                 p = (s[1], s[2])
                 tx, ty = T(p)
-                parts.append(f"|{tx} {ty}")
+                emit_line(tx, ty)
                 cur = p
             else:
                 p0, c1, c2, p3 = cur, (s[1], s[2]), (s[3], s[4]), (s[5], s[6])
@@ -464,13 +520,12 @@ class SubPath:
                 for q, pe in cubic_to_quads(q0, qc1, qc2, q3, tol):
                     qx, qy = int(round(q[0] * 20)), int(round(q[1] * 20))
                     ex, ey = int(round(pe[0] * 20)), int(round(pe[1] * 20))
-                    parts.append(f"[{qx} {qy} {ex} {ey}")
-                    parts.append(f"!{ex} {ey}")
+                    emit_quad(qx, qy, ex, ey)
                 cur = p3
         if self.closed:
             ex, ey = T(cur)
             if (ex, ey) != (x0, y0):
-                parts.append(f"|{x0} {y0}")
+                emit_line(x0, y0, force=True)
         return "".join(parts)
 
 
