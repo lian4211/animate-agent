@@ -127,10 +127,10 @@ class Doc:
     # ---------------------------------------------------------------- 帧/实例
     def place(self, layer, lib_name, x, y, frame=1, name=None, sx=1.0, sy=1.0,
               alpha=None, new_keyframe=True, rot=0.0, skew_x=0.0, skew_y=0.0):
-        """放置元件/位图实例。frame=1 且无关键帧则自动建帧。
-        rot 为正角度顺时针旋转（绕元件注册点）；skew_x/skew_y 为斜切角（度）。"""
-        if new_keyframe:
-            self.keyframe(layer, frame)
+        """放置元件/位图实例（在 frame 建关键帧）。rot 为正角度顺时针旋转（绕元件注册点）；
+        skew_x/skew_y 为斜切角（度）。"""
+        if layer not in self.layer_frames:
+            self.layer(layer)
         inst = self._instance_xml(lib_name, x, y, name, sx, sy, alpha,
                                   rot=rot, skew_x=skew_x, skew_y=skew_y)
         self.layer_frames[layer].append((frame - 1, inst, None))
@@ -139,16 +139,40 @@ class Doc:
     def place_matrix(self, layer, lib_name, mat, frame=1, name=None, alpha=None,
                      new_keyframe=True):
         """用完整 2×3 矩阵（geom.Mat 或 6 元组）放置实例。"""
-        if new_keyframe:
-            self.keyframe(layer, frame)
+        if layer not in self.layer_frames:
+            self.layer(layer)
         m = mat if isinstance(mat, Mat) else Mat(*mat)
         inst = self._instance_xml(lib_name, m.tx, m.ty, name, 1.0, 1.0, alpha, mat=m)
         self.layer_frames[layer].append((frame - 1, inst, None))
         return inst
 
+    def expose(self, layer, mapping, follow=None):
+        """曝光表（口型/眨眼/表情切换）：mapping = {frame: lib_name | (lib, x, y) | (lib, x, y, rot)}。
+        在键帧放置指定元件实例并持续到下一键（纯关键帧切换，不需要 AS3）。
+        follow：可选 callable(frame)->Mat，实例矩阵 = follow(frame) · Translate(x,y) · Rotate(rot)
+        ——用于让口型图层跟随头部关节运动。"""
+        if layer not in self.layer_frames:
+            self.layer(layer)
+        for f in sorted(mapping):
+            spec = mapping[f]
+            if isinstance(spec, str):
+                lib, x, y, rot = spec, 0.0, 0.0, 0.0
+            elif len(spec) == 3:
+                lib, x, y = spec
+                rot = 0.0
+            elif len(spec) == 4:
+                lib, x, y, rot = spec
+            else:
+                raise ValueError(f"bad expose spec at frame {f}: {spec!r}")
+            base = Mat.translate(x, y) @ Mat.rotate(rot)
+            mat = (follow(f) @ base) if follow is not None else base
+            self.place_matrix(layer, lib, mat, frame=f, new_keyframe=False)
+        return True
+
     def shape_at(self, layer, draw_fn, frame=1):
         """在图层上直接绘制矢量（不经元件）"""
-        self.keyframe(layer, frame)
+        if layer not in self.layer_frames:
+            self.layer(layer)
         sb = ShapeBuilder()
         draw_fn(Draw(sb))
         self.layer_frames[layer].append((frame - 1, sb.to_xml(), None))
@@ -517,6 +541,9 @@ class Doc:
         fla = self.stage_dir + ".fla"
         png = os.path.join(render_dir or os.path.dirname(self.stage_dir) or ".",
                            "render_out.png")
+        # 连续启动 Animate 会撞上上一次的实例（超时/无输出），先清干净再投任务
+        bridge.kill_animate()
+        time.sleep(1.5)
         bridge.write_task(fla, render_png=png, publish=True)
         result = bridge.run_bridge(timeout)
         return result
