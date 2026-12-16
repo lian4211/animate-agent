@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from xflgen import (ShapeBuilder, Draw, frame_xml, layer_xml, doc_xml,
                     pack_fla, ellipse_edges, rect_edges, poly_edges)
 from svg2xfl import parse_path, subpath_to_edge, split_subpaths
+from geom import Mat, easing_to_acceleration, fit_acceleration
 
 
 def _iid():
@@ -42,6 +43,7 @@ class Doc:
         self.layer_frames = {}     # name -> [(index0, xml, tween)]
         self.frame_meta = {}       # (layer, index0) -> {"as3": code, "label": name}
         self.sounds = {}           # name -> (wav_abs_path, linkage_class)
+        self.tween_easing = {}     # (layer, idx0) -> acceleration int
         self.stage_dir = None
 
     # ---------------------------------------------------------------- 元件
@@ -49,6 +51,50 @@ class Doc:
         """draw_fn(draw: Draw) 在元件内部绘制（注册点=中心）"""
         sb = ShapeBuilder()
         draw_fn(Draw(sb))
+        inner = sb.to_xml()
+        self.symbols[name] = (
+            f'<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<DOMSymbolItem xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+            f'xmlns="http://ns.adobe.com/xfl/2008/" name="{name}" itemID="{_iid()}" '
+            f'symbolType="{stype}" lastModified="{_now()}">\n  <timeline>\n'
+            f'    <DOMTimeline name="{name}">\n      <layers>\n'
+            f'        <DOMLayer name="图层_1" color="#00FFFF" autoNamed="false">\n'
+            f'          <frames><DOMFrame index="0" keyMode="9728">'
+            f'<elements>{inner}</elements></DOMFrame></frames>\n'
+            f'        </DOMLayer>\n      </layers>\n    </DOMTimeline>\n  </timeline>\n'
+            f'</DOMSymbolItem>\n')
+        return name
+
+    def symbol_svg(self, name, svg_path, part=None, origin=None, tol=0.1,
+                   scale=1.0, stype="movie clip", warnings=None):
+        """用 SVG 文件（或其一个分件 part）生成元件，支持描边/渐变/透明度/孔洞/变换/分组。
+
+        origin：SVG 坐标系中的注册点 (ox, oy)——通常取关节位置，旋转/缩放即绕该点；
+                默认取内容 bbox 中心。part 指定顶层 <g id/data-layer> 分件名。
+        tol：曲线细分容差（px，角色精修建议 0.02）。
+        """
+        from svg_doc import load_svg, emit_item
+        svg = load_svg(svg_path, keep_1to1=True)
+        if part is not None:
+            items = list(svg.part(part).items)
+        else:
+            items = [it for p in svg.parts for it in p.items]
+        if not items:
+            raise ValueError(f"no drawable content in {svg_path}"
+                             + (f" part {part!r}" if part else ""))
+        if origin is None:
+            boxes = [it.bbox() for it in items]
+            x0 = min(b[0] for b in boxes)
+            y0 = min(b[1] for b in boxes)
+            x1 = max(b[0] + b[2] for b in boxes)
+            y1 = max(b[1] + b[3] for b in boxes)
+            origin = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        ox, oy = origin
+        M = Mat.translate(-ox, -oy) @ Mat.scale(scale)
+        sb = ShapeBuilder()
+        wlist = warnings if warnings is not None else []
+        for it in items:
+            emit_item(sb, it.transformed(M, abs(scale)), svg.grads, tol=tol, warnings=wlist)
         inner = sb.to_xml()
         self.symbols[name] = (
             f'<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -80,11 +126,23 @@ class Doc:
 
     # ---------------------------------------------------------------- 帧/实例
     def place(self, layer, lib_name, x, y, frame=1, name=None, sx=1.0, sy=1.0,
-              alpha=None, new_keyframe=True):
-        """放置元件/位图实例。frame=1 且无关键帧则自动建帧。"""
+              alpha=None, new_keyframe=True, rot=0.0, skew_x=0.0, skew_y=0.0):
+        """放置元件/位图实例。frame=1 且无关键帧则自动建帧。
+        rot 为正角度顺时针旋转（绕元件注册点）；skew_x/skew_y 为斜切角（度）。"""
         if new_keyframe:
             self.keyframe(layer, frame)
-        inst = self._instance_xml(lib_name, x, y, name, sx, sy, alpha)
+        inst = self._instance_xml(lib_name, x, y, name, sx, sy, alpha,
+                                  rot=rot, skew_x=skew_x, skew_y=skew_y)
+        self.layer_frames[layer].append((frame - 1, inst, None))
+        return inst
+
+    def place_matrix(self, layer, lib_name, mat, frame=1, name=None, alpha=None,
+                     new_keyframe=True):
+        """用完整 2×3 矩阵（geom.Mat 或 6 元组）放置实例。"""
+        if new_keyframe:
+            self.keyframe(layer, frame)
+        m = mat if isinstance(mat, Mat) else Mat(*mat)
+        inst = self._instance_xml(lib_name, m.tx, m.ty, name, 1.0, 1.0, alpha, mat=m)
         self.layer_frames[layer].append((frame - 1, inst, None))
         return inst
 
@@ -102,22 +160,34 @@ class Doc:
         if not any(e[0] == idx for e in fl):
             fl.append((idx, None, None))   # 占位条目：xml=None 表示空关键帧
 
-    def tween(self, layer, frame, kind="motion"):
-        """把 layer 的 frame 帧关键帧标记为补间起点（kind=motion 传统补间 / shape 形状补间）"""
+    def tween(self, layer, frame, kind="motion", easing=None):
+        """把 layer 的 frame 帧关键帧标记为补间起点（kind=motion 传统补间 / shape 形状补间）。
+
+        easing：命名缓动（linear/in/out/inout/smooth）、整数 acceleration(-100..100)
+        或自定义函数 fn(t)->t。Animate 的传统补间缓动属性为 acceleration
+        （spike S2 确认：+100 前慢后快，-100 前快后慢）；自定义函数会拟合最接近的整数。
+        """
         fl = self.layer_frames.get(layer, [])
         for i, (idx, xml, tw) in enumerate(fl):
             if idx == frame - 1:
                 fl[i] = (idx, xml, kind)
+                if easing is not None:
+                    if callable(easing):
+                        acc = fit_acceleration(easing)
+                    else:
+                        acc = easing_to_acceleration(easing)
+                    self.tween_easing[(layer, idx)] = int(acc)
                 return True
         raise ValueError(f"no keyframe at {frame} on {layer}")
 
-    def move(self, layer, frame, x=None, y=None, sx=None, sy=None, alpha=None,
-             name=None):
-        """把 frame 帧的（第一个）实例移动/缩放/变透明（补间终点）。
+    def move(self, layer, frame, x=None, y=None, rot=None, sx=None, sy=None,
+             skew_x=None, skew_y=None, alpha=None, name=None):
+        """把 frame 帧的（第一个）实例移动/旋转/缩放/斜切/变透明（补间终点）。
 
         name 给定时按实例名匹配条目；目标帧无该实例时，自动拷贝此前
         最近一条同名（或任意）实例条目并改属性——即“在 frame 建关键帧
         并延续上一帧的实例内容”的补间语义。
+        rot 给定时重写完整 2×3 矩阵（a b c d），保留/覆盖缩放与斜切。
         """
         fl = self.layer_frames.setdefault(layer, [])
         idx = frame - 1
@@ -138,23 +208,48 @@ class Doc:
                 raise ValueError(f"no instance before frame {frame} on {layer}"
                                  + (f" named {name}" if name else ""))
             xml = src
-        # 位置 / 缩放（Matrix a/d/tx/ty）
+        # 位置 / 缩放 / 旋转 / 斜切（Matrix a b c d tx ty）
         m = re.search(r'<Matrix [^>]*/?>', xml)
         if not m:
             raise ValueError(f"no matrix to move at frame {frame} on {layer}")
         el = m.group(0)
         attrs = dict(re.findall(r'(\w+)="([^"]*)"', el))
+        cur_a = float(attrs.get("a", 1.0))
+        cur_b = float(attrs.get("b", 0.0))
+        cur_c = float(attrs.get("c", 0.0))
+        cur_d = float(attrs.get("d", 1.0))
+        if rot is not None or skew_x is not None or skew_y is not None:
+            # 从当前矩阵提取缩放与斜切（若未显式给出）
+            cx, cy = Mat(cur_a, cur_b, cur_c, cur_d, 0, 0).decompose()[3:5]
+            base_sx = sx if sx is not None else (cx if abs(cx) > 1e-9 else 1.0)
+            base_sy = sy if sy is not None else (cy if abs(cy) > 1e-9 else 1.0)
+            cur_skew = Mat(cur_a, cur_b, cur_c, cur_d, 0, 0).decompose()[5]
+            kx = skew_x if skew_x is not None else cur_skew
+            ky = skew_y if skew_y is not None else 0.0
+            deg = rot if rot is not None else Mat(cur_a, cur_b, cur_c, cur_d, 0, 0).decompose()[2]
+            mm = (Mat.translate(0, 0) @ Mat.rotate(deg) @ Mat.scale(base_sx, base_sy)
+                  @ Mat.skew(kx, ky))
+            attrs["a"] = f"{mm.a:.6f}"
+            attrs["b"] = f"{mm.b:.6f}"
+            attrs["c"] = f"{mm.c:.6f}"
+            attrs["d"] = f"{mm.d:.6f}"
         if x is not None:
-            attrs["tx"] = str(x)
+            attrs["tx"] = f"{float(x):.4f}"
         if y is not None:
-            attrs["ty"] = str(y)
-        if sx is not None:
+            attrs["ty"] = f"{float(y):.4f}"
+        if sx is not None and rot is None and skew_x is None and skew_y is None:
             attrs["a"] = str(sx)
-        if sy is not None:
+        if sy is not None and rot is None and skew_x is None and skew_y is None:
             attrs["d"] = str(sy)
         body = " ".join(f'{k}="{v}"' for k, v in attrs.items())
         new_el = f'<Matrix {body}/>'
         xml = xml[:m.start()] + new_el + xml[m.end():]
+        # centerPoint3DX/Y 跟随平移
+        if x is not None or y is not None:
+            ntx = x if x is not None else float(attrs.get("tx", 0))
+            nty = y if y is not None else float(attrs.get("ty", 0))
+            xml = re.sub(r'centerPoint3DX="[^"]*"', f'centerPoint3DX="{float(ntx):.4f}"', xml, count=1)
+            xml = re.sub(r'centerPoint3DY="[^"]*"', f'centerPoint3DY="{float(nty):.4f}"', xml, count=1)
         # 透明度（Color alphaMultiplier）
         if alpha is not None:
             cm = re.search(r'<color><Color alphaMultiplier="[^"]*"/></color>', xml)
@@ -169,18 +264,28 @@ class Doc:
             fl.append((idx, xml, None))
         return True
 
-    def _instance_xml(self, lib_name, x, y, name, sx, sy, alpha):
+    def _instance_xml(self, lib_name, x, y, name, sx, sy, alpha,
+                      rot=0.0, skew_x=0.0, skew_y=0.0, mat=None):
         nm = f' name="{name}"' if name else ""
-        mat = f'<matrix><Matrix a="{sx}" d="{sy}" tx="{x}" ty="{y}"/></matrix>'
+        if mat is None:
+            if rot or skew_x or skew_y:
+                mat = Mat.translate(x, y) @ Mat.rotate(rot) @ Mat.scale(sx, sy) @ Mat.skew(skew_x, skew_y)
+            else:
+                mat = Mat(sx, 0, 0, sy, x, y)
+        else:
+            mat = mat if isinstance(mat, Mat) else Mat(*mat)
+        tx, ty = mat.tx, mat.ty
+        mxml = (f'<matrix><Matrix a="{mat.a:.6f}" b="{mat.b:.6f}" c="{mat.c:.6f}" '
+                f'd="{mat.d:.6f}" tx="{tx:.4f}" ty="{ty:.4f}"/></matrix>')
         if lib_name in self.bitmaps and lib_name not in self.symbols:
             # 位图实例：必须用 DOMBitmapInstance（DOMSymbolInstance 指向位图会崩 Animate）
-            return (f'<DOMBitmapInstance libraryItemName="{lib_name}"{nm}>{mat}'
+            return (f'<DOMBitmapInstance libraryItemName="{lib_name}"{nm}>{mxml}'
                     f'</DOMBitmapInstance>')
         st = ' symbolType="movie clip"' if lib_name in self.symbols else ""
         col = (f'<color><Color alphaMultiplier="{alpha}"/></color>') if alpha is not None else ""
         return (f'<DOMSymbolInstance libraryItemName="{lib_name}"{nm}{st} '
-                f'centerPoint3DX="{x}" centerPoint3DY="{y}">'
-                f'{mat}{col}</DOMSymbolInstance>')
+                f'centerPoint3DX="{mat.tx}" centerPoint3DY="{mat.ty}">'
+                f'{mxml}{col}</DOMSymbolInstance>')
 
     # ---------------------------------------------------------------- 文本
     def text(self, layer, x, y, chars, size=14, color="#17394D",
@@ -314,8 +419,10 @@ class Doc:
             tween_kind = "motion" if any(tw == "motion" for _, tw in buckets[idx]) else (
                 "shape" if any(tw == "shape" for _, tw in buckets[idx]) else None)
             if tween_kind == "motion":
+                acc = self.tween_easing.get((name, idx), 0)
+                acc_attr = f' acceleration="{acc}"' if acc else ""
                 attrs = (f'index="{idx}" duration="{dur}" keyMode="22017" '
-                         f'tweenType="motion" motionTweenSnap="true"')
+                         f'tweenType="motion" motionTweenSnap="true"{acc_attr}')
             elif tween_kind == "shape":
                 attrs = f'index="{idx}" duration="{dur}" keyMode="22017" tweenType="shape"'
             else:

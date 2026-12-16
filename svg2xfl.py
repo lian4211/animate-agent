@@ -318,3 +318,278 @@ def split_subpaths(ops):
     if cur:
         subs.append(cur)
     return subs
+
+
+# ================================================================ 结构化路径（P0 新增）
+# PathData / SubPath 保留原始三次贝塞尔（不提前细分），供 morph / 变形使用；
+# 导出 XFL 时再按 tol 细分并应用变换矩阵。
+from geom import Mat  # noqa: E402
+
+
+class SubPath:
+    """一条子路径：start 起点 + 线段列表（L / C），可闭合。
+
+    segs: [("L", x, y) | ("C", c1x, c1y, c2x, c2y, x, y), ...]
+    """
+
+    __slots__ = ("start", "segs", "closed")
+
+    def __init__(self, start=(0.0, 0.0), segs=None, closed=False):
+        self.start = (float(start[0]), float(start[1]))
+        self.segs = list(segs or [])
+        self.closed = bool(closed)
+
+    def copy(self):
+        return SubPath(self.start, list(self.segs), self.closed)
+
+    def end_point(self):
+        if not self.segs:
+            return self.start
+        s = self.segs[-1]
+        return (s[-2], s[-1])
+
+    def transform(self, mat):
+        """返回应用仿射矩阵后的新 SubPath（三次控制点同步变换，曲线保持精确）"""
+        sp = SubPath(mat.apply(self.start), [], self.closed)
+        for s in self.segs:
+            if s[0] == "L":
+                x, y = mat.apply((s[1], s[2]))
+                sp.segs.append(("L", x, y))
+            else:
+                c1 = mat.apply((s[1], s[2]))
+                c2 = mat.apply((s[3], s[4]))
+                p = mat.apply((s[5], s[6]))
+                sp.segs.append(("C", c1[0], c1[1], c2[0], c2[1], p[0], p[1]))
+        return sp
+
+    def bbox(self):
+        """精确 bbox（三次曲线按导数求极值；退化为采样近似，足够用于渐变框）"""
+        xs, ys = [self.start[0]], [self.start[1]]
+        cur = self.start
+        for s in self.segs:
+            if s[0] == "L":
+                xs.append(s[1]); ys.append(s[2])
+                cur = (s[1], s[2])
+            else:
+                p0, c1, c2, p3 = cur, (s[1], s[2]), (s[3], s[4]), (s[5], s[6])
+                for axis, out in ((0, xs), (1, ys)):
+                    a = -p0[axis] + 3 * c1[axis] - 3 * c2[axis] + p3[axis]
+                    b = 2 * (p0[axis] - 2 * c1[axis] + c2[axis])
+                    c = c1[axis] - p0[axis]
+                    ts = []
+                    if abs(a) < 1e-12:
+                        if abs(b) > 1e-12:
+                            ts.append(-c / b)
+                    else:
+                        disc = b * b - 4 * a * c
+                        if disc >= 0:
+                            sq = math.sqrt(disc)
+                            ts += [(-b + sq) / (2 * a), (-b - sq) / (2 * a)]
+                    for t in ts:
+                        if 0 < t < 1:
+                            out.append(_cubic_at(p0[axis], c1[axis], c2[axis], p3[axis], t))
+                    out.append(p3[axis])
+                cur = p3
+        return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+    def flatten(self, steps=12):
+        """采样为折线点列（用于 morph / 面积计算），闭合路径不重复首点"""
+        pts = [self.start]
+        cur = self.start
+        for s in self.segs:
+            if s[0] == "L":
+                pts.append((s[1], s[2]))
+                cur = (s[1], s[2])
+            else:
+                p0, c1, c2, p3 = cur, (s[1], s[2]), (s[3], s[4]), (s[5], s[6])
+                for i in range(1, steps + 1):
+                    t = i / steps
+                    pts.append((_cubic_at(p0[0], c1[0], c2[0], p3[0], t),
+                                _cubic_at(p0[1], c1[1], c2[1], p3[1], t)))
+                cur = p3
+        if self.closed and len(pts) > 1 and _dist(pts[0], pts[-1]) < 1e-9:
+            pts.pop()
+        return pts
+
+    def reversed(self):
+        """反向路径（morph 对齐起点/绕向用）"""
+        pts = []
+        cur = self.start
+        for s in self.segs:
+            if s[0] == "L":
+                pts.append(("L", cur, (s[1], s[2])))
+                cur = (s[1], s[2])
+            else:
+                pts.append(("C", cur, (s[1], s[2]), (s[3], s[4]), (s[5], s[6])))
+                cur = (s[5], s[6])
+        if not pts:
+            return self.copy()
+        sp = SubPath(pts[-1][-1], [], self.closed)
+        for seg in reversed(pts):
+            if seg[0] == "L":
+                sp.segs.append(("L", seg[1][0], seg[1][1]))
+            else:
+                sp.segs.append(("C", seg[3][0], seg[3][1], seg[2][0], seg[2][1],
+                                seg[1][0], seg[1][1]))
+        return sp
+
+    def to_edge(self, scale=1.0, ox=0.0, oy=0.0, tol=0.1, mat=None):
+        """输出 XFL Edge 字符串（twips）。mat 在 viewBox 映射之前应用。"""
+        total = Mat.translate(ox, oy) @ Mat.scale(scale)
+        if mat is not None:
+            total = total @ (mat if isinstance(mat, Mat) else Mat(*mat))
+
+        def T(p):
+            q = total.apply(p)
+            return (int(round(q[0] * 20)), int(round(q[1] * 20)))
+
+        def Tf(p):
+            q = total.apply(p)
+            return (q[0], q[1])
+
+        parts = []
+        x0, y0 = T(self.start)
+        parts.append(f"!{x0} {y0}")
+        cur = self.start
+        for s in self.segs:
+            if s[0] == "L":
+                p = (s[1], s[2])
+                tx, ty = T(p)
+                parts.append(f"|{tx} {ty}")
+                cur = p
+            else:
+                p0, c1, c2, p3 = cur, (s[1], s[2]), (s[3], s[4]), (s[5], s[6])
+                # 在最终像素空间细分，tol 即最终误差(px)
+                q0, qc1, qc2, q3 = Tf(p0), Tf(c1), Tf(c2), Tf(p3)
+                for q, pe in cubic_to_quads(q0, qc1, qc2, q3, tol):
+                    qx, qy = int(round(q[0] * 20)), int(round(q[1] * 20))
+                    ex, ey = int(round(pe[0] * 20)), int(round(pe[1] * 20))
+                    parts.append(f"[{qx} {qy} {ex} {ey}")
+                    parts.append(f"!{ex} {ey}")
+                cur = p3
+        if self.closed:
+            ex, ey = T(cur)
+            if (ex, ey) != (x0, y0):
+                parts.append(f"|{x0} {y0}")
+        return "".join(parts)
+
+
+def _cubic_at(p0, c1, c2, p3, t):
+    mt = 1 - t
+    return mt ** 3 * p0 + 3 * mt * mt * t * c1 + 3 * mt * t * t * c2 + t ** 3 * p3
+
+
+def _dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+class PathData:
+    """一个可绘制元素的完整路径（若干子路径），坐标已归一化到目标空间"""
+
+    __slots__ = ("subpaths",)
+
+    def __init__(self, subpaths=None):
+        self.subpaths = list(subpaths or [])
+
+    def copy(self):
+        return PathData([sp.copy() for sp in self.subpaths])
+
+    def transform(self, mat):
+        return PathData([sp.transform(mat) for sp in self.subpaths])
+
+    def bbox(self):
+        if not self.subpaths:
+            return (0.0, 0.0, 1.0, 1.0)
+        boxes = [sp.bbox() for sp in self.subpaths]
+        x0 = min(b[0] for b in boxes)
+        y0 = min(b[1] for b in boxes)
+        x1 = max(b[0] + b[2] for b in boxes)
+        y1 = max(b[1] + b[3] for b in boxes)
+        return (x0, y0, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6))
+
+    def to_edge(self, scale=1.0, ox=0.0, oy=0.0, tol=0.1, mat=None):
+        return "".join(sp.to_edge(scale, ox, oy, tol, mat) for sp in self.subpaths)
+
+    def flatten(self, steps=12):
+        return [sp.flatten(steps) for sp in self.subpaths]
+
+
+def ops_to_pathdata(ops):
+    """parse_path 的归一化命令 -> PathData（A/Q 统一转三次贝塞尔，保留精确曲线）"""
+    subpaths = []
+    cur = None          # 当前 SubPath
+    cur_pt = (0.0, 0.0)
+    start_pt = (0.0, 0.0)
+    for op, n in ops:
+        if op == "M":
+            if cur is not None and (cur.segs or cur.closed):
+                subpaths.append(cur)
+            cur_pt = (n[0], n[1])
+            start_pt = cur_pt
+            cur = SubPath(cur_pt, [], False)
+        elif cur is None:
+            continue
+        elif op == "L":
+            cur.segs.append(("L", n[0], n[1]))
+            cur_pt = (n[0], n[1])
+        elif op == "C":
+            cur.segs.append(("C", n[2], n[3], n[4], n[5], n[6], n[7]))
+            cur_pt = (n[6], n[7])
+        elif op == "Q":
+            p0 = cur_pt
+            q = (n[2], n[3])
+            p1 = (n[4], n[5])
+            c1 = (p0[0] + 2.0 / 3.0 * (q[0] - p0[0]), p0[1] + 2.0 / 3.0 * (q[1] - p0[1]))
+            c2 = (p1[0] + 2.0 / 3.0 * (q[0] - p1[0]), p1[1] + 2.0 / 3.0 * (q[1] - p1[1]))
+            cur.segs.append(("C", c1[0], c1[1], c2[0], c2[1], p1[0], p1[1]))
+            cur_pt = p1
+        elif op == "A":
+            rx, ry, rot, laf, sf = n[0], n[1], n[2], n[3], n[4]
+            p1 = (n[5], n[6])
+            p0 = (n[7], n[8])
+            for c1, c2, pe in arc_to_cubics(p0, rx, ry, rot, laf, sf, p1):
+                cur.segs.append(("C", c1[0], c1[1], c2[0], c2[1], pe[0], pe[1]))
+            cur_pt = p1
+        elif op == "Z":
+            cur.closed = True
+            cur_pt = start_pt
+    if cur is not None and (cur.segs or cur.closed):
+        subpaths.append(cur)
+    return PathData(subpaths)
+
+
+# ================================================================ SVG transform 解析
+_TRANSFORM_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
+
+
+def parse_transform(s):
+    """SVG transform 属性 -> Mat。列表从左到右应用（右乘）：translate() scale() 先缩放再平移"""
+    if not s:
+        return Mat.identity()
+    m = Mat.identity()
+    for name, args in _TRANSFORM_RE.findall(s):
+        v = [float(x) for x in re.findall(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", args)]
+        nm = name.strip()
+        if nm == "translate":
+            t = Mat.translate(v[0], v[1] if len(v) > 1 else 0.0)
+        elif nm == "scale":
+            t = Mat.scale(v[0], v[1] if len(v) > 1 else v[0])
+        elif nm == "rotate":
+            ang = v[0]
+            if len(v) >= 3:
+                cx, cy = v[1], v[2]
+                t = Mat.translate(cx, cy) @ Mat.rotate(ang) @ Mat.translate(-cx, -cy)
+            else:
+                t = Mat.rotate(ang)
+        elif nm == "skewX":
+            t = Mat.skew(v[0], 0.0)
+        elif nm == "skewY":
+            t = Mat.skew(0.0, v[0])
+        elif nm == "matrix":
+            a, b, c, d, e, f = v[:6]
+            # SVG matrix(a b c d e f): x' = a x + c y + e ; y' = b x + d y + f
+            t = Mat(a, b, c, d, e, f)
+        else:
+            continue
+        m = m @ t
+    return m

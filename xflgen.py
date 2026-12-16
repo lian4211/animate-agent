@@ -67,55 +67,76 @@ def band_edges(y_top, y_bottom, x0=-1000, x1=2000):
 
 # ---------------------------------------------------------------- Shape 构建
 class ShapeBuilder:
-    """同帧所有形状收集进一个 DOMShape（样式表模型）"""
+    """同帧所有形状收集进一个 DOMShape（样式表模型）
+
+    样式键：
+      fill   : (color, alpha)                        alpha=None/1 表示不透明
+      stroke : (color, weight, caps, joins, alpha)   caps/joins=None 用 Animate 默认
+    同色但需要独立填充区域时（SVG nonzero 重叠图形）用 unique=True 强制新索引。
+    """
 
     def __init__(self):
-        self.fills = []          # [(index, color)]
-        self.strokes = []        # [(index, color, weight)]
+        self.fills = []          # [(index, color_or_xml, alpha)]
+        self.strokes = []        # [(index, color, weight, caps, joins, alpha)]
         self.edges = []          # [Edge XML]
         self._fill_map = {}
         self._stroke_map = {}
 
-    def fill_index(self, color):
-        if color not in self._fill_map:
+    def fill_index(self, color, alpha=None, unique=False):
+        key = (color, None if alpha is None else round(float(alpha), 6))
+        if unique or key not in self._fill_map:
             idx = len(self.fills) + 1
-            self._fill_map[color] = idx
-            self.fills.append((idx, color))
-        return self._fill_map[color]
+            self._fill_map[key] = idx
+            self.fills.append((idx, color, key[1]))
+        return self._fill_map[key]
 
-    def add_fill_style_xml(self, xmlfrag):
+    def add_fill_style_xml(self, xmlfrag, unique=False):
         """登记一个任意 XML 片段（如渐变）作为新 FillStyle，返回 index"""
+        if not unique and xmlfrag in self._fill_map:
+            return self._fill_map[xmlfrag]
         idx = len(self.fills) + 1
-        self.fills.append((idx, xmlfrag))   # xmlfrag 直接作为子节点
+        self.fills.append((idx, xmlfrag, None))   # xmlfrag 直接作为子节点
         self._fill_map[xmlfrag] = idx
         return idx
 
-    def stroke_index(self, color, weight):
-        key = (color, weight)
-        if key not in self._stroke_map:
+    def stroke_index(self, color, weight, caps=None, joins=None, alpha=None, unique=False):
+        key = (color, round(float(weight), 4), caps, joins,
+               None if alpha is None else round(float(alpha), 6))
+        if unique or key not in self._stroke_map:
             idx = len(self.strokes) + 1
             self._stroke_map[key] = idx
-            self.strokes.append((idx, color, weight))
+            self.strokes.append((idx,) + key)
         return self._stroke_map[key]
 
-    def add_fill(self, color, edges):
-        self.edges.append(f'<Edge fillStyle1="{self.fill_index(color)}" edges="{edges}"/>')
+    def add_fill(self, color, edges, alpha=None):
+        self.edges.append(
+            f'<Edge fillStyle1="{self.fill_index(color, alpha)}" fillStyle0="0" edges="{edges}"/>')
 
-    def add_stroke(self, color, weight, edges):
-        self.edges.append(f'<Edge strokeStyle="{self.stroke_index(color, weight)}" edges="{edges}"/>')
+    def add_stroke(self, color, weight, edges, caps=None, joins=None, alpha=None):
+        self.edges.append(
+            f'<Edge strokeStyle="{self.stroke_index(color, weight, caps, joins, alpha)}" '
+            f'fillStyle0="0" fillStyle1="0" edges="{edges}"/>')
+
+    @staticmethod
+    def _solid(color, alpha=None):
+        a = "" if alpha is None or alpha >= 0.999 else f' alpha="{float(alpha):.4f}"'
+        return f'<SolidColor color="{color}"{a}/>'
 
     def to_xml(self):
         fill_parts = []
-        for i, c in self.fills:
+        for i, c, alpha in self.fills:
             if isinstance(c, str) and c.startswith("<"):
                 fill_parts.append(f'<FillStyle index="{i}">{c}</FillStyle>')
             else:
-                fill_parts.append(f'<FillStyle index="{i}"><SolidColor color="{c}"/></FillStyle>')
+                fill_parts.append(
+                    f'<FillStyle index="{i}">{self._solid(c, alpha)}</FillStyle>')
         fills = "".join(fill_parts) or '<FillStyle index="1"><SolidColor/></FillStyle>'
         strokes = "".join(
-            f'<StrokeStyle index="{i}"><SolidStroke scaleMode="normal" weight="{w}">'
-            f'<fill><SolidColor color="{c}"/></fill></SolidStroke></StrokeStyle>'
-            for i, c, w in self.strokes)
+            f'<StrokeStyle index="{i}"><SolidStroke scaleMode="normal" weight="{w}"'
+            + (f' caps="{caps}"' if caps else "")
+            + (f' joins="{joins}"' if joins else "")
+            + f'><fill>{self._solid(c, alpha)}</fill></SolidStroke></StrokeStyle>'
+            for i, c, w, caps, joins, alpha in self.strokes)
         if not strokes:
             strokes = ('<StrokeStyle index="1"><SolidStroke scaleMode="normal">'
                        '<fill><SolidColor/></fill></SolidStroke></StrokeStyle>')
@@ -133,21 +154,21 @@ class Draw:
     def __init__(self, shape: ShapeBuilder):
         self.s = shape
 
-    def rect(self, x, y, w, h, color):
-        self.s.add_fill(color, rect_edges(x, y, w, h))
+    def rect(self, x, y, w, h, color, alpha=None):
+        self.s.add_fill(color, rect_edges(x, y, w, h), alpha)
 
-    def ellipse(self, cx, cy, rx, ry, color):
-        self.s.add_fill(color, ellipse_edges(cx, cy, rx, ry))
+    def ellipse(self, cx, cy, rx, ry, color, alpha=None):
+        self.s.add_fill(color, ellipse_edges(cx, cy, rx, ry), alpha)
 
-    def poly(self, points, color):
-        self.s.add_fill(color, poly_edges(points))
+    def poly(self, points, color, alpha=None):
+        self.s.add_fill(color, poly_edges(points), alpha)
 
-    def band(self, y_top, y_bottom, color, x0=-1000, x1=2000):
-        self.s.add_fill(color, band_edges(y_top, y_bottom, x0, x1))
+    def band(self, y_top, y_bottom, color, x0=-1000, x1=2000, alpha=None):
+        self.s.add_fill(color, band_edges(y_top, y_bottom, x0, x1), alpha)
 
-    def line(self, x1, y1, x2, y2, color, weight=1):
+    def line(self, x1, y1, x2, y2, color, weight=1, caps=None, joins=None, alpha=None):
         a, b, c, d = tw(x1), tw(y1), tw(x2), tw(y2)
-        self.s.add_stroke(color, weight, f"!{a} {b}|{c} {d}")
+        self.s.add_stroke(color, weight, f"!{a} {b}|{c} {d}", caps, joins, alpha)
 
 
 # ---------------------------------------------------------------- XML 骨架
@@ -170,17 +191,35 @@ def layer_xml(name, frames_xml, color="#5B00C7", layer_type=None,
 
 
 def symbol_instance_xml(lib_name, x, y, name=None, sx=1.0, sy=1.0,
-                        alpha=None, symbol_type="movie clip"):
-    tx, ty = tw(x), tw(y)
+                        alpha=None, symbol_type="movie clip", mat=None):
+    """元件实例 XML。mat 给定时（Mat 或 6 元组）覆盖 x/y/sx/sy 的矩阵部分，
+    tx/ty 仍写入 centerPoint3DX/Y 供 Animate 显示变换中心。"""
+    if mat is not None:
+        m = mat if hasattr(mat, "to_xfl") else _MatShim(*mat)
+        a, b, c, d = m.a, m.b, m.c, m.d
+        tx, ty = m.tx, m.ty
+        cx, cy = m.tx, m.ty
+    else:
+        a, b, c, d = sx, 0.0, 0.0, sy
+        tx, ty = x, y
+        cx, cy = x, y
     nm = f' name="{name}"' if name else ""
     st = f' symbolType="{symbol_type}"'
     color = ""
     if alpha is not None:
         color = f'<color><Color alphaMultiplier="{alpha}"/></color>'
-    matrix = f'<matrix><Matrix a="{sx}" d="{sy}" tx="{tx}" ty="{ty}"/></matrix>'
+    matrix = (f'<matrix><Matrix a="{a:.6f}" b="{b:.6f}" c="{c:.6f}" d="{d:.6f}" '
+              f'tx="{tx}" ty="{ty}"/></matrix>')
     return (f'<DOMSymbolInstance libraryItemName="{lib_name}"{nm}{st} '
-            f'centerPoint3DX="{tx}" centerPoint3DY="{ty}">'
+            f'centerPoint3DX="{cx}" centerPoint3DY="{cy}">'
             f'{matrix}{color}</DOMSymbolInstance>')
+
+
+class _MatShim:
+    """避免 xflgen 硬依赖 geom（仅当传入 6 元组时使用）"""
+
+    def __init__(self, a, b, c, d, tx, ty):
+        self.a, self.b, self.c, self.d, self.tx, self.ty = a, b, c, d, tx, ty
 
 
 def doc_xml(width, height, fps, bg, layers_xml):

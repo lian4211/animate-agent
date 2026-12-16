@@ -20,3 +20,7 @@ DataStore/
 *.zip
 Thumbs.db
 Desktop.ini
+
+# 实验/调试产物
+spikes/out/
+EvalScript error.tmp/

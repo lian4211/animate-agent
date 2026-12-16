@@ -54,7 +54,9 @@ TAGS = {
 }
 
 
-def parse(path):
+def parse_info(path):
+    """结构化解析：返回 {sig, version, declared, actual, width, height, fps, frames,
+    tags: {name: count}, tag_list: [(name, len)]}（不打印）"""
     data = open(path, "rb").read()
     sig = data[:3].decode()
     ver = data[3]
@@ -69,8 +71,6 @@ def parse(path):
     br.p += 2
     frames = struct.unpack("<H", body[br.p:br.p + 2])[0]
     br.p += 2
-    print(f"{sig} v{ver} declared={flen} actual={len(data)} "
-          f"stage=({xmin},{ymin})-({xmax},{ymax}) fps={fps} frames={frames}")
     pos = br.p
     tags = []
     while pos < len(body):
@@ -89,11 +89,27 @@ def parse(path):
             break
     from collections import Counter
     c = Counter(n for n, _, _ in tags)
-    print("tags:", dict(c))
-    for n, ln, d in tags:
+    return {
+        "sig": sig, "version": ver, "declared": flen, "actual": len(data),
+        "stage": ((xmin, ymin), (xmax, ymax)),
+        "width": (xmax - xmin) / 20.0, "height": (ymax - ymin) / 20.0,
+        "fps": fps, "frames": frames, "tags": dict(c),
+        "tag_list": [(n, ln) for n, ln, _ in tags],
+        "raw": tags,
+    }
+
+
+def parse(path):
+    info = parse_info(path)
+    print(f"{info['sig']} v{info['version']} declared={info['declared']} actual={info['actual']} "
+          f"stage=({info['stage'][0][0]},{info['stage'][0][1]})-"
+          f"({info['stage'][1][0]},{info['stage'][1][1]}) "
+          f"fps={info['fps']} frames={info['frames']}")
+    print("tags:", info["tags"])
+    for n, ln in info["tag_list"]:
         if "Shape" in n:
             print(f"  {n} len={ln}")
-    return tags
+    return info["raw"]
 
 
 import zlib

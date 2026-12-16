@@ -1,4 +1,4 @@
-built C:\Users\a1370\WorkBuddy AI\2026-12-16-11-38-56\animate-agent\probe\smoke\smoke.fla 9735 bytes
+built C:\Users\a1370\WorkBuddy AI\2026-12-16-11-38-56\animate-agent\probe\smoke\smoke.fla 9808 bytes
 bridge: {'ok': True, 'opened': True, 'width': 640, 'height': 480, 'layers': 8, 'frames': 120, 'elements': 0, 'rendered': True, 'swf_size': 9049}
 CWS v43 declared=12925 actual=9049 stage=(0,0)-(12800,9600) fps=24.0 frames=120
 tags: {'FileAttributes': 1, 'SetBackgroundColor': 1, 'DefineSceneAndFrameLabelData': 1, 'tag8': 1, 'tag6': 1, 'DefineShape2': 1, 'PlaceObject2': 244, 'DefineShape': 3, 'DefineSprite': 2, 'DefineFont3': 1, 'DefineFontAlignZones': 1, 'DefineFontName': 1, 'DefineTextEdit': 2, 'CSMTextSettings': 2, 'DoABC2': 1, 'DoABC': 1, 'ShowFrame': 120, 'End': 1}

@@ -27,8 +27,13 @@ from PIL import Image, ImageChops
 
 def _render_frames(fla, out_dir, timeout=300):
     """桥渲染整段帧序列，返回 (桥结果, [帧 PNG 路径])"""
+    out_dir = os.path.abspath(out_dir)      # Animate exportPNG 需要绝对路径
     os.makedirs(out_dir, exist_ok=True)
     png = os.path.join(out_dir, "frame.png")
+    # 连续多次启动 Animate 时先清掉上一实例，避免实例冲突导致 bridge 超时
+    bridge.kill_animate()
+    import time
+    time.sleep(1.5)
     bridge.write_task(fla, render_png=png, publish=False)
     r = bridge.run_bridge(timeout)
     frames = sorted(glob.glob(os.path.join(out_dir, "frame????.png")))
